@@ -29,7 +29,15 @@ const PT_LOAD = 1;
 const AVR_DATA_OFFSET = 0x800000;
 
 export function loadFirmware(bytes: Uint8Array): Firmware {
-  if (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) return parseElf(bytes);
+  if (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) {
+    try {
+      return parseElf(bytes);
+    } catch (err) {
+      // A truncated or damaged file makes the reader run past its end.
+      if (err instanceof RangeError) throw new FirmwareError('elf-format', 'ELF file is truncated or damaged.');
+      throw err;
+    }
+  }
   const text = new TextDecoder().decode(bytes);
   if (text.trimStart().startsWith(':')) return parseHex(text);
   throw new FirmwareError('unrecognised', 'Unrecognised file: expected an AVR .elf or Intel .hex file.');
@@ -57,12 +65,18 @@ export function parseElf(bytes: Uint8Array): Firmware {
     if (paddr + filesz > flash.length) {
       throw new FirmwareError('too-large', `Program does not fit in ${flash.length} bytes of flash.`);
     }
+    if (offset + filesz > bytes.length) throw new FirmwareError('elf-format', 'ELF file is truncated or damaged.');
     flash.set(bytes.subarray(offset, offset + filesz), paddr);
     end = Math.max(end, paddr + filesz);
   }
   if (end === 0) throw new FirmwareError('no-code', 'ELF contains no program code.');
 
-  const device = readDeviceName(bytes, dv);
+  let device: string | undefined;
+  try {
+    device = readDeviceName(bytes, dv);
+  } catch {
+    device = undefined; // a damaged note section only costs the device check, not the program
+  }
   const warnings: string[] = [];
   if (device && device.toLowerCase() !== 'atmega1284p') {
     warnings.push(`Program was compiled for ${device}, not ATmega1284P (check -mmcu=atmega1284p).`);

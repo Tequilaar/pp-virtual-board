@@ -399,7 +399,7 @@ export function problemText(p: { code: string; part: string; detail?: string }):
   const d = p.detail ?? '';
   const de: Record<string, string> = {
     'unknown-kind': `Bauteil ${p.part}: unbekannter Typ „${d}“`,
-    'bad-id': 'Bauteil ohne gültige Kennung',
+    'bad-id': `Bauteil mit ungültiger Kennung „${d}“ (1–64 Zeichen, ohne „:“)`,
     'duplicate-id': `Kennung ${p.part} kommt mehrfach vor`,
     'bad-number': `Bauteil ${p.part}: ungültiger Wert für „${d}“`,
     'bad-color': `LED ${p.part}: unbekannte Farbe „${d}“`,
@@ -410,7 +410,7 @@ export function problemText(p: { code: string; part: string; detail?: string }):
   };
   const en: Record<string, string> = {
     'unknown-kind': `Part ${p.part}: unknown type "${d}"`,
-    'bad-id': 'Part without a valid id',
+    'bad-id': `Part with an invalid id "${d}" (1–64 characters, no ":")`,
     'duplicate-id': `Id ${p.part} occurs more than once`,
     'bad-number': `Part ${p.part}: invalid value for "${d}"`,
     'bad-color': `LED ${p.part}: unknown colour "${d}"`,
@@ -421,9 +421,9 @@ export function problemText(p: { code: string; part: string; detail?: string }):
   };
   const zh: Record<string, string> = {
     'unknown-kind': `元件 ${p.part}：未知类型“${d}”`,
-    'bad-id': '元件缺少有效的编号',
+    'bad-id': `元件编号“${d}”无效（1–64 个字符，不能含“:”）`,
     'duplicate-id': `编号 ${p.part} 重复出现`,
-    'bad-number': `元件 ${p.part}：“${d}”的数值无效`,
+    'bad-number': `元件 ${p.part}：“${d}”的取值无效`,
     'bad-color': `LED ${p.part}：未知颜色“${d}”`,
     'bad-hole': `元件 ${p.part}：板上没有 ${d || '?'} 这个孔`,
     'hole-used-twice': `元件 ${p.part}：孔 ${d} 已被占用`,
@@ -466,7 +466,7 @@ export function fileErrorText(reason: string): string {
 export function firmwareErrorText(code: string, detail = ''): string {
   const de: Record<string, string> = {
     unrecognised: 'Unbekanntes Dateiformat: erwartet wird eine .elf- oder .hex-Datei von avr-gcc.',
-    'elf-format': 'Keine gültige ELF-Datei (32 Bit, Little Endian erwartet).',
+    'elf-format': 'Keine gültige ELF-Datei (32 Bit, Little Endian erwartet) oder Datei unvollständig/beschädigt – neu übersetzen.',
     'not-avr': 'Diese ELF-Datei ist nicht für AVR übersetzt. Mit avr-gcc kompilieren.',
     'too-large': 'Das Programm passt nicht in den 128-KB-Flash des ATmega1284P.',
     'no-code': 'Die Datei enthält keinen Programmcode.',
@@ -475,7 +475,7 @@ export function firmwareErrorText(code: string, detail = ''): string {
   };
   const en: Record<string, string> = {
     unrecognised: 'Unknown file format: expected an .elf or .hex file from avr-gcc.',
-    'elf-format': 'Not a valid ELF file (32-bit little-endian expected).',
+    'elf-format': 'Not a valid ELF file (32-bit little-endian expected), or the file is incomplete/damaged – compile it again.',
     'not-avr': 'This ELF file is not compiled for AVR. Compile with avr-gcc.',
     'too-large': 'The program does not fit into the 128 KB flash of the ATmega1284P.',
     'no-code': 'The file contains no program code.',
@@ -484,7 +484,7 @@ export function firmwareErrorText(code: string, detail = ''): string {
   };
   const zh: Record<string, string> = {
     unrecognised: '无法识别的文件格式：需要 avr-gcc 生成的 .elf 或 .hex 文件。',
-    'elf-format': '不是有效的 ELF 文件（需要 32 位、小端格式）。',
+    'elf-format': '不是有效的 ELF 文件（需要 32 位、小端格式），或者文件不完整/已损坏，请重新编译。',
     'not-avr': '这个 ELF 文件不是为 AVR 编译的，请用 avr-gcc 编译。',
     'too-large': '程序超出了 ATmega1284P 的 128 KB Flash。',
     'no-code': '文件里没有程序代码。',

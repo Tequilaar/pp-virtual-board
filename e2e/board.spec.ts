@@ -458,7 +458,7 @@ test('drag to move, drag a leg end, R rotates the chip, undo/redo by keys and bu
   expect(await part('u1')).toMatchObject({ rotated: true });
   await expect.poll(() => sim(page, 'pp.sim.status.running')).toBe(false);
   await page.keyboard.press('ControlOrMeta+z');
-  expect((await part('u1')).rotated).toBeFalsy();
+  expect(((await part("u1")) as { rotated?: boolean }).rotated).toBeFalsy();
   await expect.poll(ledOn, { timeout: 10_000 }).toBe(true);
 
   // R while placing a chip: it is placed turned.
@@ -515,4 +515,9 @@ test('leaving with unexported wiring asks first; after export it does not', asyn
   await clickHole(page, '2A12');
   await clickHole(page, '2A15');
   expect(await objects()).toBe(true); // changed again
+  // A freshly imported file is saved work: reloading right away does not ask.
+  const wiring = JSON.stringify({ format: 'pp-virtual-board/wiring', version: 1, savedAt: '', parts: basicSetup() });
+  await page.setInputFiles('#wiring-file', { name: 'g.json', mimeType: 'application/json', buffer: Buffer.from(wiring) });
+  await expect.poll(() => sim(page, 'pp.parts.length')).toBe(basicSetup().length);
+  expect(await objects()).toBe(false);
 });

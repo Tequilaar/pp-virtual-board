@@ -38,6 +38,22 @@ describe('wiring file', () => {
     const full = JSON.parse(exportWiring(basicSetup(), { name: 'full', flash: new Uint8Array(0x20000) })).program;
     expect(reason(full)).toBe('loaded');
   });
+  it('checks ids and the types of optional fields', () => {
+    const codes = (extra: unknown) => validateParts([...basicSetup(), extra]).map((x) => `${x.code}:${x.detail ?? ''}`);
+    expect(codes({ kind: 'button', id: 'S:1', a: '3C10', b: 'R1-10' })).toEqual(['bad-id:S:1']);
+    expect(codes({ kind: 'button', id: 'x'.repeat(65), a: '3C10', b: 'R1-10' })).toHaveLength(1);
+    expect(codes({ kind: 'button', id: 'S\n1', a: '3C10', b: 'R1-10' })).toHaveLength(1);
+    expect(codes({ kind: 'button', id: 'Taster-1 (PD3)', a: '3C10', b: 'R1-10' })).toEqual([]);
+    expect(codes({ kind: 'wire', id: 'w9', a: '3C10', b: '3C20', color: 'red' })).toEqual(['bad-number:color']);
+    expect(codes({ kind: 'wire', id: 'w9', a: '3C10', b: '3C20', color: '#30a46c' })).toEqual([]);
+    expect(codes({ kind: 'resistor', id: 'r9', a: '3C10', b: '3C20', ohms: 1e-300 })).toEqual(['bad-number:ohms']);
+    expect(codes({ kind: 'capacitor', id: 'c9', a: '3C10', b: '3C20', farads: 5 })).toEqual(['bad-number:farads']);
+    const chip = basicSetup().find((x) => x.kind === 'mcu')!;
+    const others = basicSetup().filter((x) => x.kind !== 'mcu');
+    expect(validateParts([...others, { ...chip, rotated: 'yes' }]).map((x) => x.detail)).toEqual(['rotated']);
+    expect(validateParts([...others, { ...chip, bridge: 1 }]).map((x) => x.detail)).toContain('bridge');
+    expect(validateParts([...others, { ...chip, rotated: true }])).toEqual([]);
+  });
   it('rejects other files and broken parts', () => {
     expect(() => importWiring('{"a":1}')).toThrow(/format/);
     expect(() => importWiring('nope')).toThrow(/json/);

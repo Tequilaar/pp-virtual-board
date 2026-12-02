@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PinState } from 'avr8js';
-import { loadFirmware } from '../src/chip/firmware';
+import { FirmwareError, loadFirmware } from '../src/chip/firmware';
 import { Mcu1284P } from '../src/chip/mcu';
 import { boot, fwPath, intervals, recordEdges } from './helpers';
 
@@ -30,6 +30,25 @@ describe('firmware loading', () => {
       const hex = loadFirmware(new Uint8Array(readFileSync(fwPath(`${name}.hex`))));
       expect(hex.flash).toEqual(elf.flash);
     }
+  });
+
+  it('a truncated or damaged ELF gives a loader error, never a raw exception', () => {
+    const full = new Uint8Array(readFileSync(fwPath('gpio_delay.elf')));
+    const outcomes = new Set<string>();
+    for (let n = 4; n < full.length; n += Math.max(1, Math.floor(full.length / 400))) {
+      try {
+        loadFirmware(full.slice(0, n));
+        outcomes.add('loaded');
+      } catch (err) {
+        expect(err).toBeInstanceOf(FirmwareError);
+        outcomes.add((err as FirmwareError).code);
+      }
+    }
+    expect(outcomes).toContain('elf-format');
+    // Garbage in the program headers.
+    const bad = full.slice();
+    new DataView(bad.buffer).setUint32(28, 0xfffffff0, true); // e_phoff far beyond the file
+    expect(() => loadFirmware(bad)).toThrow(FirmwareError);
   });
 
   it('rejects files that are neither ELF nor HEX', () => {

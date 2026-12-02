@@ -56,6 +56,14 @@ export function coveredHoles(p: Part): string[] {
 }
 
 const positive = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x > 0;
+/** A number in [lo, hi]: keeps the solver away from values no real part has (0 Ω, 1 F …). */
+const within = (lo: number, hi: number) => (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+/**
+ * Part ids: 1–64 printable characters without ":" (the simulator uses "<id>:<suffix>" for a part's internals,
+ * e.g. an encoder's contacts or an LCD's pull-ups).
+ */
+export const validId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= 64 && !/[:\u0000-\u001f\u007f]/.test(x);
 const int = (x: unknown) => typeof x === 'number' && Number.isInteger(x);
 
 export function validateParts(parts: unknown[]): Problem[] {
@@ -66,8 +74,8 @@ export function validateParts(parts: unknown[]): Problem[] {
   for (const raw of parts) {
     const p = raw as Part;
     const id = typeof p?.id === 'string' ? p.id : '?';
-    if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id) {
-      problems.push({ code: 'bad-id', part: id });
+    if (!p || typeof p !== 'object' || !validId(p.id)) {
+      problems.push({ code: 'bad-id', part: id, detail: typeof p?.id === 'string' ? p.id.slice(0, 40) : '' });
       continue;
     }
     if (!KINDS.has(p.kind)) {
@@ -81,8 +89,8 @@ export function validateParts(parts: unknown[]): Problem[] {
     const num = (field: string, ok: (x: unknown) => boolean) => {
       if (!ok((p as unknown as Record<string, unknown>)[field])) problems.push({ code: 'bad-number', part: id, detail: field });
     };
-    if (p.kind === 'resistor') num('ohms', positive);
-    if (p.kind === 'capacitor') num('farads', positive);
+    if (p.kind === 'resistor') num('ohms', within(0.01, 1e9));
+    if (p.kind === 'capacitor') num('farads', within(1e-15, 1));
     if (p.kind === 'crystal') num('hz', positive);
     if (p.kind === 'led' && !COLORS.has(p.color)) problems.push({ code: 'bad-color', part: id, detail: String(p.color) });
     if (p.kind === 'mcu' || p.kind === 'jtag' || p.kind === 'lcd') {
@@ -90,7 +98,10 @@ export function validateParts(parts: unknown[]): Problem[] {
       num('col', int);
     }
     if (p.kind === 'jtag' && p.row !== undefined && (typeof p.row !== 'string' || !/^[A-J]$/.test(p.row))) problems.push({ code: 'bad-hole', part: id, detail: String(p.row) });
-    if (p.kind === 'power' && p.large !== undefined && typeof p.large !== 'boolean') problems.push({ code: 'bad-number', part: id, detail: 'large' });
+    const flag = (field: string) => num(field, (x) => x === undefined || typeof x === 'boolean');
+    if (p.kind === 'power') flag('large');
+    if (p.kind === 'mcu') (flag('rotated'), flag('bridge'));
+    if (p.kind === 'wire') num('color', (x) => x === undefined || (typeof x === 'string' && HEX_COLOR.test(x)));
     if (p.kind === 'power') num('railPair', (x) => int(x) && (x as number) === 0);
     if (p.kind === 'mcu' || p.kind === 'power' || p.kind === 'jtag') {
       const other = singletons.get(p.kind);
