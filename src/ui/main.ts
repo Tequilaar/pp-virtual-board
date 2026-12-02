@@ -7,7 +7,7 @@ import { P, WIDTH, allHoles, holePos } from './layout';
 import { createBoard, drawPart, setEncoderDetents, setLcdView, setLedLevel, setServoAngle, svg } from './render';
 import { fontA00 } from '../lcd/font-a00';
 import { type Key, fileErrorText, firmwareErrorText, getLang, jtagProblem, problemText, setLang, t, warningText } from './i18n';
-import { WiringFileError, exportWiring, importWiring } from './wiring-file';
+import { type StoredProgram, WiringFileError, exportWiring, importWiring } from './wiring-file';
 import { validateParts, coveredHoles, occupiedHoles } from '../circuit/validate';
 
 type Tool = 'select' | 'wire' | 'resistor' | 'led' | 'button' | 'capacitor' | 'crystal' | 'mcu' | 'power' | 'encoder' | 'servo' | 'lcd' | 'jtag' | 'meter';
@@ -19,7 +19,7 @@ let parts: Part[] = [];
 let tool: Tool = 'select';
 let firstHole: string | null = null;
 let selected: string | null = null;
-let program: { name: string; flash: Uint8Array } | null = null;
+let program: StoredProgram | null = null;
 let running = true;
 let sim = new BoardSim(parts);
 let nextId = 1;
@@ -769,18 +769,26 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-tool]')) {
 }
 
 // ------------------------------------------------------------------ files
+/**
+ * Why a program may not be flashed onto `board`, or null if it may: like avrdude, a program built for another chip
+ * is refused; with the lab option on, programming also needs a working JTAG connection.
+ */
+function flashRefusal(board: BoardSim, device: string | undefined): string | null {
+  if (device && device.toLowerCase() !== 'atmega1284p') return firmwareErrorText('wrong-device', device);
+  if (($('jtag-required') as HTMLInputElement).checked) {
+    const problems = board.jtagCheck();
+    if (problems === null) return t('jtagNoHeader');
+    if (problems.length) return t('jtagFailed') + problems.map(jtagProblem).join(', ');
+  }
+  return null;
+}
+
 async function openProgram(file: File) {
   try {
     const fw = loadFirmware(new Uint8Array(await file.arrayBuffer()));
-    // Like avrdude's device signature check: a program for another chip is not flashed.
-    if (fw.device && fw.device.toLowerCase() !== 'atmega1284p') return say(firmwareErrorText('wrong-device', fw.device));
-    // Optional lab realism: programming goes through the JTAG header and the Atmel-ICE.
-    if (($('jtag-required') as HTMLInputElement).checked) {
-      const problems = sim.jtagCheck();
-      if (problems === null) return say(t('jtagNoHeader'));
-      if (problems.length) return say(t('jtagFailed') + problems.map(jtagProblem).join(', '));
-    }
-    program = { name: file.name, flash: fw.flash };
+    const refusal = flashRefusal(sim, fw.device);
+    if (refusal) return say(refusal);
+    program = { name: file.name, flash: fw.flash, ...(fw.device ? { device: fw.device } : {}) };
     sim.loadProgram(fw.flash);
     say(($('jtag-required') as HTMLInputElement).checked ? t('jtagOk') : '');
   } catch (err) {
@@ -801,16 +809,22 @@ async function openWiring(file: File) {
       throw err;
     }
     selected = null;
-    // A wiring file without a program keeps the program that is already loaded.
-    if (w.program) program = { name: w.program.name, flash: w.program.flash };
     past.push(clone(parts));
+    if (past.length > HISTORY) past.shift();
     future.length = 0;
-    sim = new BoardSim(w.parts, program?.flash, { bounce: ($('bounce') as HTMLInputElement).checked });
+    // The program saved in the file goes through the same checks as a loaded file (device, JTAG option).
+    // A wiring file without a program, or whose program is refused, keeps the program that is already loaded.
+    const next = new BoardSim(w.parts, undefined, { bounce: ($('bounce') as HTMLInputElement).checked });
+    const refusal = w.program ? flashRefusal(next, w.program.device) : null;
+    if (w.program && !refusal) program = w.program;
+    if (program) next.loadProgram(program.flash);
+    sim = next;
     parts = w.parts;
+    unsaved = false;
     updateHistoryButtons();
     view3d?.setParts(parts);
     drawParts();
-    say('');
+    say(refusal ? t('embeddedNotLoaded') + refusal : '');
   } catch (err) {
     say((err as Error).message);
   }
@@ -947,7 +961,25 @@ setZoom(zoom);
 let last = performance.now();
 let ratePerMs = 20_000; // achievable simulated cycles per real ms, measured
 let realtime = 1;
+let lastFrameError = '';
+/** An unexpected error stops the simulation once, with a message, instead of silently freezing the page. */
 function frame(now: number) {
+  try {
+    step(now);
+  } catch (err) {
+    const text = (err as Error)?.message ?? String(err);
+    if (text !== lastFrameError) console.error(err); // once per distinct error, not every frame
+    lastFrameError = text;
+    if (running) {
+      running = false;
+      $('run').textContent = t('run');
+      say(t('simError') + text);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function step(now: number) {
   const dt = Math.min(now - last, 100);
   last = now;
   if (running) {
@@ -981,7 +1013,6 @@ function frame(now: number) {
     lastStatus = now;
     renderStatus(realtime);
   }
-  requestAnimationFrame(frame);
 }
 
 applyTexts();

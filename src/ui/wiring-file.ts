@@ -3,12 +3,13 @@
  * Students export it to save their work and import it to continue.
  */
 import type { Part } from '../circuit/parts';
+import { ATMEGA1284P } from '../chip/atmega1284p';
 import { type Problem, validateParts } from '../circuit/validate';
 
 /** Import failure: either a file-level reason or the list of part problems. */
 export class WiringFileError extends Error {
   constructor(
-    readonly reason: 'json' | 'format' | 'version' | 'no-parts' | 'parts',
+    readonly reason: 'json' | 'format' | 'version' | 'no-parts' | 'parts' | 'program',
     readonly problems: Problem[] = [],
   ) {
     super(reason === 'parts' ? problems.map((p) => `${p.part}: ${p.code}${p.detail ? ` (${p.detail})` : ''}`).join('; ') : reason);
@@ -23,16 +24,24 @@ export interface WiringFile {
   version: number;
   savedAt: string;
   parts: Part[];
-  program?: { name: string; base64: string };
+  /** `device`: the chip the program was compiled for (from the ELF), when known. */
+  program?: { name: string; base64: string; device?: string };
 }
 
-export function exportWiring(parts: Part[], program?: { name: string; flash: Uint8Array }): string {
+/** A program as the app keeps it. */
+export interface StoredProgram {
+  name: string;
+  flash: Uint8Array;
+  device?: string;
+}
+
+export function exportWiring(parts: Part[], program?: StoredProgram): string {
   const file: WiringFile = { format: FORMAT, version: VERSION, savedAt: new Date().toISOString(), parts };
-  if (program) file.program = { name: program.name, base64: toBase64(program.flash) };
+  if (program) file.program = { name: program.name, base64: toBase64(program.flash), ...(program.device ? { device: program.device } : {}) };
   return JSON.stringify(file, null, 1);
 }
 
-export function importWiring(text: string): { parts: Part[]; program?: { name: string; flash: Uint8Array } } {
+export function importWiring(text: string): { parts: Part[]; program?: StoredProgram } {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -45,10 +54,23 @@ export function importWiring(text: string): { parts: Part[]; program?: { name: s
   if (!Array.isArray(f.parts)) throw new WiringFileError('no-parts');
   const problems = validateParts(f.parts);
   if (problems.length) throw new WiringFileError('parts', problems);
-  return {
-    parts: f.parts,
-    program: f.program ? { name: String(f.program.name), flash: fromBase64(f.program.base64) } : undefined,
-  };
+  return { parts: f.parts, program: f.program === undefined ? undefined : readProgram(f.program) };
+}
+
+/** The embedded program, checked like a loaded file: valid base64, not empty, fits in flash. */
+function readProgram(raw: unknown): StoredProgram {
+  const p = raw as Partial<NonNullable<WiringFile['program']>> | null;
+  if (!p || typeof p !== 'object' || typeof p.base64 !== 'string' || (p.device !== undefined && typeof p.device !== 'string')) {
+    throw new WiringFileError('program');
+  }
+  let flash: Uint8Array;
+  try {
+    flash = fromBase64(p.base64);
+  } catch {
+    throw new WiringFileError('program');
+  }
+  if (flash.length === 0 || flash.length > ATMEGA1284P.flashBytes) throw new WiringFileError('program');
+  return { name: typeof p.name === 'string' && p.name ? p.name : 'program', flash, ...(p.device ? { device: p.device } : {}) };
 }
 
 function toBase64(bytes: Uint8Array): string {

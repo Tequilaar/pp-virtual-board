@@ -87,6 +87,8 @@ const de = {
   jtagNoHeader: 'Programmieren fehlgeschlagen: kein JTAG-Anschluss (Stecker oder Stiftleiste) auf dem Board.',
   jtagFailed: 'Programmieren fehlgeschlagen (Atmel-ICE erreicht den Prozessor nicht): ',
   jtagOk: 'Programmiert über JTAG.',
+  embeddedNotLoaded: 'Verdrahtung geladen, das mitgespeicherte Programm aber nicht: ',
+  simError: 'Die Simulation wurde wegen eines internen Fehlers angehalten. Verdrahtung exportieren und die Seite neu laden. Fehler: ',
   meter: 'Multimeter',
   hintMeter: 'Erst Loch für die rote Messspitze, dann für die schwarze anklicken. Erneuter Klick setzt neu.',
   meterOpen: 'offen',
@@ -194,6 +196,8 @@ const en: Record<Key, string> = {
   jtagRequired: 'Program only through the JTAG adapter (as in the lab)',
   jtagNoHeader: 'Programming failed: no JTAG connection (plug or header) on the board.',
   jtagFailed: 'Programming failed (the Atmel-ICE cannot reach the chip): ',
+  embeddedNotLoaded: 'Wiring loaded, but not the program saved with it: ',
+  simError: 'The simulation stopped because of an internal error. Export the wiring and reload the page. Error: ',
   jtagOk: 'Programmed via JTAG.',
   meter: 'Multimeter',
   hintMeter: 'Click a hole for the red probe, then one for the black probe. Click again to start over.',
@@ -300,6 +304,8 @@ const zh: Record<Key, string> = {
   jtagRequired: '只允许通过 JTAG 编程器烧录（与实验室一致）',
   jtagNoHeader: '烧录失败：板上没有 JTAG 编程接口（插头或排针）。',
   jtagFailed: '烧录失败（Atmel-ICE 连不上芯片）：',
+  embeddedNotLoaded: '接线已载入，但其中保存的程序没有载入：',
+  simError: '仿真因内部错误已停止。请先导出接线，再刷新页面。错误：',
   jtagOk: '已通过 JTAG 烧录。',
   meter: '万用表',
   hintMeter: '先点红表笔的孔，再点黑表笔的孔。再点一次重新开始。',
@@ -435,6 +441,7 @@ export function fileErrorText(reason: string): string {
     version: 'Die Verdrahtungsdatei stammt aus einer neueren Version dieses Programms.',
     'no-parts': 'Die Verdrahtungsdatei enthält keine Bauteile.',
     parts: 'Verdrahtungsdatei nicht geladen:',
+    program: 'Verdrahtungsdatei nicht geladen: das mitgespeicherte Programm ist beschädigt oder größer als der Flash-Speicher (128 KB).',
   };
   const en: Record<string, string> = {
     json: 'Not a wiring file (invalid JSON).',
@@ -442,6 +449,7 @@ export function fileErrorText(reason: string): string {
     version: 'The wiring file comes from a newer version of this program.',
     'no-parts': 'The wiring file contains no parts.',
     parts: 'Wiring file not loaded:',
+    program: 'Wiring file not loaded: the program saved in it is damaged or larger than the flash memory (128 KB).',
   };
   const zh: Record<string, string> = {
     json: '这不是接线文件（不是有效的 JSON）。',
@@ -449,6 +457,7 @@ export function fileErrorText(reason: string): string {
     version: '这个接线文件来自更新版本的程序。',
     'no-parts': '接线文件里没有元件。',
     parts: '接线文件未载入：',
+    program: '接线文件未载入：里面保存的程序已损坏，或者超过了 128 KB 的 Flash 容量。',
   };
   return (lang === 'de' ? de : lang === 'zh' ? zh : en)[reason] ?? reason;
 }

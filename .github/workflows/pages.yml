@@ -6,16 +6,40 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  # Publish only what was tested: the main branch, at a commit whose CI run passed.
+  check:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Main branch and green CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Deploy only from main (this run is on $GITHUB_REF)."
+            exit 1
+          fi
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq '.total_count')
+          if [ "$passed" -lt 1 ]; then
+            echo "::error::CI has not passed for $GITHUB_SHA yet. Wait for the CI run (or fix it), then deploy again."
+            exit 1
+          fi
+          echo "CI passed for $GITHUB_SHA."
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

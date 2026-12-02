@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only token: the jobs only check out code and upload test artifacts.
+permissions:
+  contents: read
+
 jobs:
   unit:
     name: Unit tests (Ubuntu, avr-gcc)

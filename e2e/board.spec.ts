@@ -281,6 +281,19 @@ test('3D view shows the running board and can be rotated', async ({ page }, info
   // Slow renderers redraw at a reduced rate: wait for the rotated picture instead of a fixed time.
   await expect.poll(async () => Buffer.compare(before, await canvas.screenshot()), { timeout: 10_000 }).not.toBe(0);
   await page.screenshot({ path: `test-results/3d-rotated-${info.project.name}-${process.platform}.png` });
+  // Wiring changes while 2D is shown cost nothing in 3D, and rebuilding frees the old parts' GPU buffers.
+  const geometries = () => sim(page, 'pp.view3d.renderer.info.memory.geometries');
+  const textures = () => sim(page, 'pp.view3d.renderer.info.memory.textures');
+  const g0 = await geometries();
+  const t0 = await textures();
+  await page.click('#toggle-3d');
+  for (let i = 0; i < 10; i++) {
+    await page.click('#undo');
+    await page.click('#redo');
+  }
+  await page.click('#toggle-3d');
+  await expect.poll(geometries).toBe(g0);
+  expect(await textures()).toBe(t0);
   const tClick = Date.now();
   await page.click('#toggle-3d');
   console.log(`[3d ${info.project.name} on ${process.platform}] toggle back took ${Date.now() - tClick} ms; after drag ${JSON.stringify(await sim(page, 'pp.view3d.stats'))}`);
@@ -305,6 +318,42 @@ test('multimeter and JTAG-only programming', async ({ page }) => {
   await clickHole(page, '1J25');
   await clickHole(page, 'R1-10');
   await expect(page.locator("#meter-status")).toContainText(/(4\.9\d|5\.00) V/);
+});
+
+test('a program saved in a wiring file goes through the same checks; an internal error stops with a message', async ({ page }) => {
+  await page.goto('/');
+  const flash = readFileSync(join(FW, 'led_pd0.elf'));
+  const { loadFirmware } = await import('../src/chip/firmware');
+  const fw = loadFirmware(new Uint8Array(flash));
+  const file = (device?: string) =>
+    Buffer.from(JSON.stringify({ format: 'pp-virtual-board/wiring', version: 1, savedAt: '', parts: basicSetup(), program: { name: 'led.elf', base64: Buffer.from(fw.flash).toString('base64'), ...(device ? { device } : {}) } }));
+  // JTAG option on, no JTAG connection on the board: the wiring loads, its program does not.
+  await page.check('#jtag-required');
+  await page.setInputFiles('#wiring-file', { name: 'a.json', mimeType: 'application/json', buffer: file() });
+  await expect(page.locator('#hint')).toContainText('mitgespeicherte Programm aber nicht');
+  await expect(page.locator('#hint')).toContainText('kein JTAG-Anschluss');
+  expect(await sim(page, 'pp.parts.length')).toBe(basicSetup().length);
+  expect(await sim(page, 'pp.sim.status.programLoaded')).toBe(false);
+  await page.uncheck('#jtag-required');
+  // Built for another chip: refused like a loaded file.
+  await page.setInputFiles('#wiring-file', { name: 'b.json', mimeType: 'application/json', buffer: file('atmega328p') });
+  await expect(page.locator('#hint')).toContainText('Programmieren abgelehnt');
+  expect(await sim(page, 'pp.sim.status.programLoaded')).toBe(false);
+  // Accepted otherwise.
+  await page.setInputFiles('#wiring-file', { name: 'c.json', mimeType: 'application/json', buffer: file('atmega1284p') });
+  await expect.poll(() => sim(page, 'pp.sim.status.running'), { timeout: 10_000 }).toBe(true);
+  // An internal fault (simulated here, the only place a test reaches into the page) stops the run with a message
+  // instead of freezing the page; the rest of the UI keeps working.
+  await page.evaluate(() => {
+    (window as unknown as { __pp: { sim: { run: () => void } } }).__pp.sim.run = () => {
+      throw new Error('test fault');
+    };
+  });
+  await expect(page.locator('#hint')).toContainText('internen Fehlers');
+  await expect(page.locator('#hint')).toContainText('test fault');
+  await expect(page.locator('#run')).toHaveText('Start');
+  await page.click('[data-tool="wire"]');
+  await expect(page.locator('[data-tool="wire"]')).toHaveClass(/active/);
 });
 
 test('wrong chip refused, servo not on a rail, restart hint, Esc clears probes, bad file explained', async ({ page }) => {

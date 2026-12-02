@@ -14,6 +14,30 @@ describe('wiring file', () => {
   it('works without a program', () => {
     expect(importWiring(exportWiring(basicSetup())).program).toBeUndefined();
   });
+  it('keeps the device the program was built for', () => {
+    const back = importWiring(exportWiring(basicSetup(), { name: 'p.elf', flash: new Uint8Array(10), device: 'atmega1284p' }));
+    expect(back.program?.device).toBe('atmega1284p');
+  });
+  it('rejects a saved program that is damaged, empty or larger than the flash', () => {
+    const withProgram = (program: unknown) => JSON.stringify({ format: 'pp-virtual-board/wiring', version: 1, savedAt: '', parts: basicSetup(), program });
+    const reason = (program: unknown) => {
+      try {
+        importWiring(withProgram(program));
+        return 'loaded';
+      } catch (e) {
+        return (e as WiringFileError).reason;
+      }
+    };
+    expect(reason({ name: 'a', base64: '!!!' })).toBe('program');
+    expect(reason({ name: 'a', base64: '' })).toBe('program');
+    expect(reason({ name: 'a', base64: 42 })).toBe('program');
+    expect(reason(null)).toBe('program');
+    expect(reason({ name: 'a', base64: 'AA==', device: 7 })).toBe('program');
+    const big = JSON.parse(exportWiring(basicSetup(), { name: 'big', flash: new Uint8Array(0x20000 + 2) })).program;
+    expect(reason(big)).toBe('program');
+    const full = JSON.parse(exportWiring(basicSetup(), { name: 'full', flash: new Uint8Array(0x20000) })).program;
+    expect(reason(full)).toBe('loaded');
+  });
   it('rejects other files and broken parts', () => {
     expect(() => importWiring('{"a":1}')).toThrow(/format/);
     expect(() => importWiring('nope')).toThrow(/json/);

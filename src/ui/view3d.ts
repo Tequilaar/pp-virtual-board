@@ -146,13 +146,22 @@ export class View3D {
 
   private framed = false;
 
-  /** Rebuild all parts (after any wiring change). The first time, aim the camera at what is on the board. */
+  /** Parts waiting to be built: rebuilt on the next frame the 3D view is shown, not while it is hidden. */
+  private pendingParts: Part[] | null = null;
+
+  /** New wiring. The scene is rebuilt lazily (see `rebuild`), so edits in the 2D view cost nothing here. */
   setParts(parts: Part[]) {
+    this.pendingParts = parts;
+    this.dirty = true;
+    this.lastSignature = '';
+  }
+
+  /** Rebuild all parts, freeing the old ones' GPU resources. The first time, aim the camera at what is on the board. */
+  private rebuild(parts: Part[]) {
+    for (const child of [...this.partsGroup.children]) disposeTree(child);
     this.partsGroup.clear();
     this.live = { leds: new Map(), servoArms: new Map(), knobs: new Map(), buttons: new Map(), lcds: new Map(), power: null };
     for (const p of parts) this.partsGroup.add(this.buildPart(p));
-    this.dirty = true;
-    this.lastSignature = '';
     if (!this.framed && parts.length) {
       this.framed = true;
       const bb = new THREE.Box3().setFromObject(this.partsGroup);
@@ -367,6 +376,10 @@ export class View3D {
     powerOut: boolean;
     switchOn: boolean;
   }) {
+    if (this.pendingParts) {
+      this.rebuild(this.pendingParts);
+      this.pendingParts = null;
+    }
     // Signature of everything visible; skip the frame when it and the camera are unchanged.
     let sig = '';
     for (const id of this.live.leds.keys()) sig += Math.round(Math.min(1, state.led(id) / 0.01) * 50) + ',';
@@ -433,11 +446,29 @@ export class View3D {
   }
 
   dispose() {
+    for (const child of [...this.partsGroup.children]) disposeTree(child);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
+}
+
+/** Materials shared by many parts: kept for the life of the view. */
+const SHARED = new Set<THREE.Material>([METAL]);
+
+/** Free the GPU buffers, materials and textures of a part's meshes (three.js does not do this on removal). */
+function disposeTree(root: THREE.Object3D) {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry?.dispose();
+    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      if (!m || SHARED.has(m)) continue;
+      (m as THREE.MeshBasicMaterial).map?.dispose();
+      m.dispose();
+    }
+  });
 }
 
 function rendererName(): string {
