@@ -497,6 +497,41 @@ test('rigid parts move as a whole: chip and LCD', async ({ page }) => {
   expect(await part('u1')).toMatchObject({ block: 1, col: 19 });
 });
 
+test('automatic draft: offered after a reload, restored or discarded', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#draft-bar')).toBeHidden();
+  await page.click('[data-tool="wire"]');
+  await clickHole(page, '2A5');
+  await clickHole(page, '2A9');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('pp-board.draft') !== null)).toBe(true);
+  await page.reload();
+  await expect(page.locator('#draft-bar')).toBeVisible();
+  await expect(page.locator('#draft-text')).toContainText('1 Bauteile');
+  expect(await sim(page, 'pp.parts.length')).toBe(0);
+  // While the offer is open, new edits do not overwrite the stored draft.
+  await page.click('[data-tool="wire"]');
+  await clickHole(page, '3A5');
+  await clickHole(page, '3A9');
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('pp-board.draft')!).parts[0].a)).toBe('2A5');
+  await page.click('#draft-restore');
+  await expect(page.locator('#draft-bar')).toBeHidden();
+  await expect(page.locator('#hint')).toContainText('Entwurf wiederhergestellt');
+  expect(await sim(page, 'pp.parts.map((p) => p.a)')).toEqual(['2A5']);
+  // Undo brings back what was on the board before the restore.
+  await page.click('#undo');
+  expect(await sim(page, 'pp.parts.map((p) => p.a)')).toEqual(['3A5']);
+  // Discard: the next start offers nothing.
+  await page.reload();
+  await expect(page.locator('#draft-bar')).toBeVisible();
+  await page.click('#draft-discard');
+  await expect(page.locator('#draft-bar')).toBeHidden();
+  expect(await sim(page, 'pp.parts.length')).toBe(0);
+  await page.reload();
+  await expect(page.locator('#hint')).toBeVisible();
+  await expect(page.locator('#draft-bar')).toBeHidden();
+});
+
 test('leaving with unexported wiring asks first; after export it does not', async ({ page }) => {
   await page.goto('/');
   // The page objects to unloading iff it cancels the beforeunload event (the browser then asks the user).

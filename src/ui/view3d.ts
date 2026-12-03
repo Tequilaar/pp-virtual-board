@@ -89,7 +89,8 @@ export class View3D {
   constructor(private container: HTMLElement) {
     this.software = isSoftwareWebGL();
     this.stats.renderer = rendererName();
-    this.renderer = new THREE.WebGLRenderer({ antialias: !this.software, preserveDrawingBuffer: true });
+    // Keeping the drawing buffer costs a copy per frame; only automated test browsers need it (canvas screenshots).
+    this.renderer = new THREE.WebGLRenderer({ antialias: !this.software, preserveDrawingBuffer: navigator.webdriver === true });
     this.renderer.setPixelRatio(this.software ? 1 : Math.min(2, window.devicePixelRatio));
     container.append(this.renderer.domElement);
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);

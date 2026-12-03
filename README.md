@@ -25,7 +25,7 @@ Ein inoffizielles ATmega1284P-Laborboard im Browser: Steckbrett verdrahten, das 
 
 **3. Programm laden.** Am eigenen Rechner übersetzen: `avr-gcc -mmcu=atmega1284p -DF_CPU=20000000UL -Os -o p.elf p.c`, dann „Programm laden“ anklicken oder `p.elf` auf die Seite ziehen. Nach einer Code-Änderung einfach die neue `p.elf` erneut laden — die Verdrahtung bleibt.
 
-**4. Lokal speichern (wichtig).** Die Seite speichert die Verdrahtung **nicht** selbst: Neu laden oder Schließen verwirft alles, was nicht exportiert wurde (bei nicht exportierten Änderungen fragt der Browser vorher nach).
+**4. Lokal speichern (wichtig).** Sicher ist nur eine exportierte Datei. Als Netz merkt sich der Browser den letzten Stand automatisch als **Entwurf** und bietet beim nächsten Öffnen „Wiederherstellen“ oder „Verwerfen“ an — aber nur in diesem Browser; private Fenster oder gelöschte Website-Daten nehmen ihn mit (bei nicht exportierten Änderungen fragt der Browser vor dem Verlassen nach).
 - Speichern: „Verdrahtung exportieren“ lädt `verdrahtung.ppboard.json` herunter (meist in „Downloads“). Mit „Programm mitspeichern“ wird das aktuelle Programm mitgesichert.
 - Die Datei in den Code-Ordner neben `p.c` verschieben und sinnvoll benennen, z. B. `led-blinken.ppboard.json`.
 - Weitermachen: „Verdrahtung importieren“ oder die Datei auf die Seite ziehen.
@@ -69,7 +69,7 @@ An unofficial ATmega1284P lab board that runs in the browser: wire a breadboard,
 
 **3. Load your program.** Compile on your computer: `avr-gcc -mmcu=atmega1284p -DF_CPU=20000000UL -Os -o p.elf p.c`, then click “Programm laden” or drop `p.elf` onto the page. After changing the code, just load the new `p.elf` again — the wiring stays.
 
-**4. Save to your computer (important).** The page does **not** store your wiring: reloading or closing the tab loses anything not exported (the browser asks first if there are unexported changes).
+**4. Save to your computer (important).** Only an exported file is safe. As a safety net the browser keeps the latest state as a **draft** and offers “Restore” or “Discard” the next time you open the page — but only in that browser; private windows or cleared site data lose it (the browser also asks before leaving with unexported changes).
 - Save: “Verdrahtung exportieren” downloads `verdrahtung.ppboard.json` (usually to Downloads). With “Programm mitspeichern” the current program is included.
 - Move the file into your code folder next to `p.c` and give it a clear name, e.g. `led-blink.ppboard.json`.
 - Continue later: “Verdrahtung importieren”, or drop the file onto the page.
@@ -118,7 +118,7 @@ Unofficial project, not affiliated with any university or course. Some model par
 2. 点“Programm laden”选择 `p.elf`，或直接把文件拖进页面。改了代码重新编译后，再载入一次即可，接线不用重搭。
 
 **4. 保存到本地（重要）**
-网页**不会**自动保存你的接线：刷新或关闭页面后，未导出的接线会丢失（有未导出的改动时，浏览器会先提醒你）。
+只有导出的文件才保险。作为兜底，浏览器会把最新状态自动存成**草稿**，下次打开页面时提示“恢复”或“丢弃”；但草稿只存在这个浏览器里，用无痕窗口或清除网站数据就没了（有未导出的改动时，离开页面前浏览器也会提醒）。
 - **保存**：点“Verdrahtung exportieren”，浏览器会下载 `verdrahtung.ppboard.json`（通常在“下载”文件夹）。勾选“Programm mitspeichern”会把当前程序一起存进去。
 - 建议把这个文件挪到你的代码文件夹里，放在 `p.c` 旁边，并改个好认的名字，例如 `led-blinken.ppboard.json`。
 - **继续**：点“Verdrahtung importieren”选择文件，或直接把文件拖进页面。

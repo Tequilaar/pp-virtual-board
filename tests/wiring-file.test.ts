@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { WiringFileError, exportWiring, importWiring } from '../src/ui/wiring-file';
 import { basicSetup } from './fixtures';
 import { validateParts } from '../src/circuit/validate';
+import { BoardSim } from '../src/sim/board-sim';
+import { encoderCircuit, lcdCircuit } from './fixtures';
 
 describe('wiring file', () => {
   it('round-trips parts and program', () => {
@@ -106,5 +108,41 @@ describe('test circuits are valid boards', () => {
     for (const parts of [f.basicSetup(), f.lcdCircuit(), f.encoderCircuit(), f.jtagCircuit(), f.buttonCircuit(true), f.buttonCircuit(false)]) {
       expect(validateParts(parts)).toEqual([]);
     }
+  });
+
+  it('survives damaged files: either a clear import error or a board that simulates (fuzz, fixed seed)', () => {
+    let seed = 12345;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
+    const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
+    const odd: unknown[] = [null, undefined, 0, -1, 1e308, NaN, '', 'x', '1Z99', 'R9+1', true, [], {}, '#zzz', 'S:1', 3.5];
+    const base = [...lcdCircuit(), ...encoderCircuit().filter((p) => !lcdCircuit().some((q) => q.id === p.id))];
+    let imported = 0;
+    let refused = 0;
+    for (let round = 0; round < 400; round++) {
+      const parts = JSON.parse(JSON.stringify(base)) as Record<string, unknown>[];
+      for (let k = 0; k < 1 + Math.floor(rnd() * 3); k++) {
+        const p = pick(parts);
+        const r = rnd();
+        if (r < 0.6) p[pick(Object.keys(p))] = pick(odd); // a field gets a strange value
+        else if (r < 0.8) parts.splice(parts.indexOf(p), 1); // a part goes missing
+        else parts.push({ ...p }); // a part twice
+      }
+      const text = JSON.stringify({ format: 'pp-virtual-board/wiring', version: 1, savedAt: '', parts });
+      let w: ReturnType<typeof importWiring>;
+      try {
+        w = importWiring(text);
+      } catch (e) {
+        expect(e).toBeInstanceOf(WiringFileError);
+        refused++;
+        continue;
+      }
+      imported++;
+      // Whatever got through must simulate without throwing.
+      const b = new BoardSim(w.parts, undefined, { startupCycles: 0 });
+      b.run(20_000);
+      expect(b.circuit.errors).toEqual([]);
+    }
+    expect(imported).toBeGreaterThan(20);
+    expect(refused).toBeGreaterThan(100);
   });
 });

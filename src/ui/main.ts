@@ -1,14 +1,19 @@
 import './style.css';
-import { ROWS, dipHole, isHole, stripOf } from '../circuit/breadboard';
+import { dipHole, isHole, stripOf } from '../circuit/breadboard';
 import { DIP40_PINS, type Part, partLegs } from '../circuit/parts';
 import { FirmwareError, loadFirmware } from '../chip/firmware';
 import { BoardSim } from '../sim/board-sim';
-import { P, WIDTH, allHoles, holePos } from './layout';
+import { P, WIDTH, holePos } from './layout';
 import { createBoard, drawPart, setEncoderDetents, setLcdView, setLedLevel, setServoAngle, svg } from './render';
 import { fontA00 } from '../lcd/font-a00';
 import { type Key, fileErrorText, firmwareErrorText, getLang, jtagProblem, problemText, setLang, t, warningText } from './i18n';
 import { type StoredProgram, WiringFileError, exportWiring, importWiring } from './wiring-file';
 import { validateParts, coveredHoles, occupiedHoles } from '../circuit/validate';
+import { clearDraft, loadDraft, saveDraft } from './draft';
+import { stripHoles } from './grid';
+import { History } from './history';
+import { introOpen, setupIntro } from './intro';
+import { type Placement, encoderAt, jtagHeaderAt, jtagPlugAt, lcdAt, mcuAt, movedPart, powerBoard, referenceHole, servoAt } from './placement';
 
 type Tool = 'select' | 'wire' | 'resistor' | 'led' | 'button' | 'capacitor' | 'crystal' | 'mcu' | 'power' | 'encoder' | 'servo' | 'lcd' | 'jtag' | 'meter';
 const TWO_LEG: Tool[] = ['wire', 'resistor', 'led', 'button', 'capacitor', 'crystal'];
@@ -31,19 +36,10 @@ $('board-wrap').append(board.root);
 
 const holeEls = new Map<string, SVGElement>();
 for (const el of board.root.querySelectorAll<SVGElement>('[data-hole]')) holeEls.set(el.dataset.hole!, el);
-const stripHoles = new Map<string, string[]>();
-for (const h of allHoles()) {
-  const s = stripOf(h)!;
-  if (!stripHoles.has(s)) stripHoles.set(s, []);
-  stripHoles.get(s)!.push(h);
-}
-
 // ------------------------------------------------------------------ helpers
-const partHoles = occupiedHoles;
-
 function occupied(): Map<string, string> {
   const m = new Map<string, string>();
-  for (const p of parts) for (const h of [...partHoles(p), ...coveredHoles(p)]) m.set(h, p.id);
+  for (const p of parts) for (const h of [...occupiedHoles(p), ...coveredHoles(p)]) m.set(h, p.id);
   return m;
 }
 
@@ -64,12 +60,11 @@ function setParts(next: Part[]) {
   sim.replaceParts(parts);
   drawParts();
   view3d?.setParts(parts);
+  scheduleDraft();
 }
 
 // ------------------------------------------------------------------ undo / redo
-const past: Part[][] = [];
-const future: Part[][] = [];
-const HISTORY = 200;
+const history = new History<Part[]>(200);
 const clone = (ps: Part[]) => JSON.parse(JSON.stringify(ps)) as Part[];
 
 /** True when the wiring changed since the last export or import (reload would lose it). */
@@ -83,36 +78,32 @@ window.addEventListener('beforeunload', (e) => {
 /** Change the wiring as one undoable step. */
 function commit(next: Part[]) {
   unsaved = true;
-  past.push(clone(parts));
-  if (past.length > HISTORY) past.shift();
-  future.length = 0;
+  history.record(clone(parts));
   setParts(next);
   updateHistoryButtons();
 }
 
 function undo() {
-  const prev = past.pop();
+  const prev = history.undo(clone(parts));
   if (!prev) return;
   unsaved = true;
-  future.push(clone(parts));
   selected = null;
   setParts(prev);
   updateHistoryButtons();
 }
 
 function redo() {
-  const next = future.pop();
+  const next = history.redo(clone(parts));
   if (!next) return;
   unsaved = true;
-  past.push(clone(parts));
   selected = null;
   setParts(next);
   updateHistoryButtons();
 }
 
 function updateHistoryButtons() {
-  ($('undo') as HTMLButtonElement).disabled = past.length === 0;
-  ($('redo') as HTMLButtonElement).disabled = future.length === 0;
+  ($('undo') as HTMLButtonElement).disabled = !history.canUndo;
+  ($('redo') as HTMLButtonElement).disabled = !history.canRedo;
 }
 
 /** Add a part if it could exist on the real board; otherwise explain why not. */
@@ -125,6 +116,12 @@ function addPart(p: Part): boolean {
   say('');
   commit([...parts, p]);
   return true;
+}
+
+/** Add the placed part, or explain why it does not fit. */
+function place(result: Placement) {
+  if ('error' in result) say(t(result.error));
+  else addPart(result.part);
 }
 
 function newId(kind: string) {
@@ -227,6 +224,8 @@ async function toggle3d() {
   document.querySelector('main')!.classList.toggle('mode-3d', show3d);
   $('view3d').hidden = !show3d;
   $('toggle-3d').textContent = t(show3d ? 'view2d' : 'view3d');
+  const d = draftOffered ? loadDraft() : null;
+  if (d) $('draft-text').textContent = draftText(d.savedAt, d.parts);
   renderHint();
 }
 $('toggle-3d').addEventListener('click', () => void toggle3d());
@@ -356,130 +355,21 @@ function rotateChip() {
 
 function placeMcu(hole: string) {
   if (parts.some((p) => p.kind === 'mcu')) return say(t('onlyOne'));
-  // The clicked column is the chip's left end. Rows E/F: across the centre gap; rows J/A: across the rail pair
-  // between two blocks (as on the reference board).
-  const m = /^([1-4])([EFJA])(\d+)$/.exec(hole);
-  const col = m ? Number(m[3]) : 0;
-  const bridge = m?.[2] === 'J' || m?.[2] === 'A';
-  const block = Number(m?.[1] ?? 1) - (m?.[2] === 'A' ? 1 : 0);
-  const occ = occupied();
-  const candidate: Part = {
-    kind: 'mcu',
-    id: 'U1',
-    block,
-    col,
-    ...(placeRotated ? { rotated: true } : {}),
-    ...(bridge ? { bridge: true } : {}),
-  };
-  if (!m || col > 41 || block < 1 || block > 3 && bridge || partHoles(candidate).some((h) => occ.has(h))) return say(t('mcuPlace'));
-  addPart(candidate);
-}
-
-/** Shift a hole id by columns / rows; null if the result does not exist. */
-function offsetHole(hole: string, dCol: number, dRow = 0): string | null {
-  const t = /^([1-4])([A-J])(\d+)$/.exec(hole);
-  if (t) {
-    const row = ROWS[ROWS.indexOf(t[2] as (typeof ROWS)[number]) + dRow];
-    const id = row ? `${t[1]}${row}${Number(t[3]) + dCol}` : '';
-    return isHole(id) ? id : null;
-  }
-  const r = /^R([0-4])([+-])(\d+)$/.exec(hole);
-  if (r && dRow === 0) {
-    const id = `R${r[1]}${r[2]}${Number(r[3]) + dCol}`;
-    return isHole(id) ? id : null;
-  }
-  return null;
-}
-
-function placeEncoder(hole: string) {
-  const c = offsetHole(hole, 1);
-  const b = offsetHole(hole, 2);
-  const up = offsetHole(hole, 0, -3) ? -3 : 3;
-  const sw1 = offsetHole(hole, 0, up);
-  const sw2 = offsetHole(hole, 2, up);
-  const legs = [hole, c, b, sw1, sw2];
-  const occ = occupied();
-  if (hole.startsWith('R') || legs.some((h) => !h || occ.has(h))) return say(t('encoderPlace'));
-  addPart({ kind: 'encoder', id: newId('ENC'), a: hole, c: c!, b: b!, sw1: sw1!, sw2: sw2! });
-}
-
-function placeServo(hole: string) {
-  const vcc = offsetHole(hole, 1);
-  const sig = offsetHole(hole, 2);
-  const occ = occupied();
-  if (!vcc || !sig || [hole, vcc, sig].some((h) => occ.has(h))) return say(t('servoPlace'));
-  addPart({ kind: 'servo', id: newId('SERVO'), gnd: hole, vcc, signal: sig });
-}
-
-function placeLcd(hole: string) {
-  const m = /^([1-4])([A-J])(\d+)$/.exec(hole);
-  const occ = occupied();
-  const col = m ? Number(m[3]) : 0;
-  const legs = m ? Array.from({ length: 16 }, (_, i) => `${m[1]}${m[2]}${col + i}`) : [];
-  if (!m || col + 15 > 60 || legs.some((h) => occ.has(h))) return say(t('lcdPlace'));
-  addPart({ kind: 'lcd', id: newId('LCD'), block: Number(m[1]), row: m[2], col });
+  place(mcuAt(hole, occupied(), placeRotated));
 }
 
 function placeJtag(hole: string) {
   if (parts.some((p) => p.kind === 'jtag')) return say(t('onlyOne'));
-  if (($('jtag-style') as HTMLSelectElement).value === 'plug') return placeJtagPlug(hole);
-  const m = /^([1-4])E(\d+)$/.exec(hole);
-  const col = m ? Number(m[2]) : 0;
-  const candidate: Part = { kind: 'jtag', id: 'JTAG', block: Number(m?.[1] ?? 1), col };
-  const occ = occupied();
-  if (!m || col > 56 || Object.values(partLegs(candidate)).some((h) => occ.has(h))) return say(t('jtagPlace'));
-  addPart(candidate);
-}
-
-/** The adapter's 8-pin plug: clicked hole = position 1 (GND). The RST lead starts in a free hole of the chip's RESET strip. */
-function placeJtagPlug(hole: string) {
-  const m = /^([1-4])([A-J])(\d+)$/.exec(hole);
-  const col = m ? Number(m[3]) : 0;
-  if (!m || col + 7 > 60) return say(t('jtagPlugPlace'));
-  const occ = occupied();
-  const plug: Part = { kind: 'jtag', id: 'JTAG', block: Number(m[1]), row: m[2], col };
-  const body = [...Object.values(partLegs(plug)).filter(Boolean), ...coveredHoles(plug)];
-  if (body.some((h) => occ.has(h))) return say(t('jtagPlugPlace'));
-  const taken = new Set([...occ.keys(), ...body]);
-  const mcu = parts.find((p) => p.kind === 'mcu');
-  const resetHole = mcu ? dipHole(mcu.block, mcu.col, 40, 9, mcu.rotated, mcu.bridge) : null;
-  const strip = resetHole ? stripHoles.get(stripOf(resetHole)!) ?? [] : [];
-  const fallback = [`${m[1]}${m[2]}${col - 2}`, `${m[1]}${m[2]}${col + 9}`].filter((h) => isHole(h));
-  const rst = [...strip, ...fallback].find((h) => !taken.has(h));
-  if (!rst) return say(t('jtagPlugPlace'));
-  addPart({ ...plug, rst });
+  const plug = ($('jtag-style') as HTMLSelectElement).value === 'plug';
+  place(plug ? jtagPlugAt(hole, occupied(), parts) : jtagHeaderAt(hole, occupied()));
 }
 
 function placePower() {
   if (parts.some((p) => p.kind === 'power')) return say(t('onlyOne'));
-  const large = ($('power-style') as HTMLSelectElement).value === 'large';
-  const candidate: Part = { kind: 'power', id: 'PWR', railPair: 0, ...(large ? { large: true } : {}) };
-  const occ = occupied();
-  if ([...occupiedHoles(candidate), ...coveredHoles(candidate)].some((h) => occ.has(h))) return say(t(large ? 'powerLargePlace' : 'occupied'));
-  addPart(candidate);
+  place(powerBoard(($('power-style') as HTMLSelectElement).value === 'large', occupied()));
 }
 
 // ------------------------------------------------------------------ moving parts
-/** Hole rows in screen order (rails and terminal rows), for moving parts by whole rows and columns. */
-const LINES: string[] = [];
-for (let pair = 0; pair < 5; pair++) {
-  LINES.push(`R${pair}-`, `R${pair}+`);
-  if (pair < 4) for (const r of ROWS) LINES.push(`${pair + 1}${r}`);
-}
-function holeLine(hole: string): { line: number; col: number } | null {
-  const m = /^(R[0-4][+-]|[1-4][A-J])(\d+)$/.exec(hole);
-  return m ? { line: LINES.indexOf(m[1]), col: Number(m[2]) } : null;
-}
-function holeAt(line: number, col: number): string | null {
-  const id = line >= 0 && line < LINES.length ? `${LINES[line]}${col}` : '';
-  return isHole(id) ? id : null;
-}
-/** Shift a hole by (dLine, dCol) on that grid; null if it would leave the board. */
-function shiftHole(hole: string, dLine: number, dCol: number): string | null {
-  const h = holeLine(hole);
-  return h ? holeAt(h.line + dLine, h.col + dCol) : null;
-}
-
 const TWO_LEG_KINDS = new Set(['wire', 'resistor', 'led', 'button', 'capacitor', 'crystal']);
 interface Drag {
   id: string;
@@ -489,63 +379,6 @@ interface Drag {
   moved: boolean;
 }
 let drag: Drag | null = null;
-
-/** The part moved so that `ref` lands on `target` (or one leg re-plugged); null if impossible. */
-function movedPart(p: Part, ref: string, target: string, leg: string | null): Part | null {
-  if (leg) return { ...p, [leg]: target } as Part;
-  const a = holeLine(ref);
-  const b = holeLine(target);
-  if (!a || !b) return null;
-  const dLine = b.line - a.line;
-  const dCol = b.col - a.col;
-  switch (p.kind) {
-    case 'power':
-      return null;
-    case 'mcu': {
-      // The handle is the bottom pin row: row F keeps the chip across a centre gap, row A across a rail pair.
-      const m = /^([1-4])([A-J])(\d+)$/.exec(target);
-      if (!m) return null;
-      if (m[2] === 'F') return { ...p, block: Number(m[1]), col: Number(m[3]), bridge: undefined };
-      if (m[2] === 'A' && Number(m[1]) > 1) return { ...p, block: Number(m[1]) - 1, col: Number(m[3]), bridge: true };
-      return null;
-    }
-    case 'jtag': {
-      if (p.row) {
-        // The plug moves by whole rows/columns; its RST lead moves along.
-        const m = /^([1-4])([A-J])(\d+)$/.exec(target);
-        const rst = p.rst ? shiftHole(p.rst, dLine, dCol) : null;
-        if (!m || !rst) return null;
-        return { ...p, block: Number(m[1]), row: m[2], col: Number(m[3]), rst };
-      }
-      // Must keep straddling the gap: the reference row E has to stay row E.
-      const m = /^([1-4])([A-J])(\d+)$/.exec(target);
-      if (!m || m[2] !== 'E') return null;
-      return { ...p, block: Number(m[1]), col: Number(m[3]) };
-    }
-    case 'lcd': {
-      const m = /^([1-4])([A-J])(\d+)$/.exec(target);
-      return m ? { ...p, block: Number(m[1]), row: m[2], col: Number(m[3]) } : null;
-    }
-    default: {
-      const legs = partLegs(p);
-      const next: Record<string, string> = {};
-      for (const [k, h] of Object.entries(legs)) {
-        const moved = shiftHole(h, dLine, dCol);
-        if (!moved) return null;
-        next[k] = moved;
-      }
-      return { ...p, ...next } as Part;
-    }
-  }
-}
-
-/** Hole used as the handle when a whole part is dragged. */
-function referenceHole(p: Part): string {
-  if (p.kind === 'mcu') return p.bridge ? `${p.block + 1}A${p.col}` : `${p.block}F${p.col}`;
-  if (p.kind === 'jtag') return `${p.block}${p.row ?? 'E'}${p.col}`;
-  if (p.kind === 'lcd') return `${p.block}${p.row}${p.col}`;
-  return Object.values(partLegs(p))[0] ?? '';
-}
 
 function finishDrag(d: Drag, e: PointerEvent) {
   const p = parts.find((x) => x.id === d.id);
@@ -632,9 +465,9 @@ board.root.addEventListener('pointerdown', (e) => {
   if (!hole) return;
   if (tool === 'mcu') return placeMcu(hole);
   if (tool === 'power') return placePower();
-  if (tool === 'encoder') return placeEncoder(hole);
-  if (tool === 'servo') return placeServo(hole);
-  if (tool === 'lcd') return placeLcd(hole);
+  if (tool === 'encoder') return place(encoderAt(hole, occupied(), newId('ENC')));
+  if (tool === 'servo') return place(servoAt(hole, occupied(), newId('SERVO')));
+  if (tool === 'lcd') return place(lcdAt(hole, occupied(), newId('LCD')));
   if (tool === 'jtag') return placeJtag(hole);
   if (tool === 'meter') {
     if (!meter.red || meter.black) meter = { red: hole };
@@ -734,7 +567,7 @@ board.root.addEventListener('pointermove', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
-  if (($('intro') as HTMLDialogElement).open) return;
+  if (introOpen()) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (mod && key === 'z' && !e.shiftKey) {
@@ -790,6 +623,7 @@ async function openProgram(file: File) {
     if (refusal) return say(refusal);
     program = { name: file.name, flash: fw.flash, ...(fw.device ? { device: fw.device } : {}) };
     sim.loadProgram(fw.flash);
+    scheduleDraft();
     say(($('jtag-required') as HTMLInputElement).checked ? t('jtagOk') : '');
   } catch (err) {
     if (err instanceof FirmwareError) say(firmwareErrorText(err.code, err.detail));
@@ -797,38 +631,105 @@ async function openProgram(file: File) {
   }
 }
 
+/**
+ * Put a wiring file on the board (as one undoable step). The program saved in it goes through the same checks as a
+ * loaded file (device, JTAG option); without one, or when it is refused, the program already loaded stays.
+ * `exported`: the work is safe in a file (an imported file), so leaving the page needs no warning.
+ */
+function applyWiring(text: string, exported: boolean): boolean {
+  let w;
+  try {
+    w = importWiring(text);
+  } catch (err) {
+    if (err instanceof WiringFileError) {
+      say(`${fileErrorText(err.reason)} ${err.problems.slice(0, 4).map(problemText).join('; ')}${err.problems.length > 4 ? ' …' : ''}`);
+      return false;
+    }
+    throw err;
+  }
+  selected = null;
+  history.record(clone(parts));
+  const next = new BoardSim(w.parts, undefined, { bounce: ($('bounce') as HTMLInputElement).checked });
+  const refusal = w.program ? flashRefusal(next, w.program.device) : null;
+  if (w.program && !refusal) program = w.program;
+  if (program) next.loadProgram(program.flash);
+  sim = next;
+  parts = w.parts;
+  unsaved = !exported;
+  updateHistoryButtons();
+  view3d?.setParts(parts);
+  drawParts();
+  scheduleDraft();
+  say(refusal ? t('embeddedNotLoaded') + refusal : '');
+  return true;
+}
+
 async function openWiring(file: File) {
   try {
-    let w;
-    try {
-      w = importWiring(await file.text());
-    } catch (err) {
-      if (err instanceof WiringFileError) {
-        return say(`${fileErrorText(err.reason)} ${err.problems.slice(0, 4).map(problemText).join('; ')}${err.problems.length > 4 ? ' …' : ''}`);
-      }
-      throw err;
-    }
-    selected = null;
-    past.push(clone(parts));
-    if (past.length > HISTORY) past.shift();
-    future.length = 0;
-    // The program saved in the file goes through the same checks as a loaded file (device, JTAG option).
-    // A wiring file without a program, or whose program is refused, keeps the program that is already loaded.
-    const next = new BoardSim(w.parts, undefined, { bounce: ($('bounce') as HTMLInputElement).checked });
-    const refusal = w.program ? flashRefusal(next, w.program.device) : null;
-    if (w.program && !refusal) program = w.program;
-    if (program) next.loadProgram(program.flash);
-    sim = next;
-    parts = w.parts;
-    unsaved = false;
-    updateHistoryButtons();
-    view3d?.setParts(parts);
-    drawParts();
-    say(refusal ? t('embeddedNotLoaded') + refusal : '');
+    if (applyWiring(await file.text(), true)) hideDraftOffer();
   } catch (err) {
     say((err as Error).message);
   }
 }
+
+// ------------------------------------------------------------------ automatic draft (this browser only)
+/** While the restore offer is open the stored draft is kept as it is: it may be the work the user wants back. */
+let draftOffered = false;
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * True once this page changed the board or program: only then does it write the draft. A page that only looked
+ * (or another tab left open) must not overwrite or clear the draft of the page that did the work.
+ */
+let draftDirty = false;
+
+function writeDraft() {
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  if (draftOffered || !draftDirty) return;
+  draftDirty = false;
+  if (!parts.length) clearDraft();
+  else saveDraft(exportWiring(parts, program ?? undefined));
+}
+/** Save the draft shortly after a change (several quick edits become one write). */
+function scheduleDraft() {
+  draftDirty = true;
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(writeDraft, 600);
+}
+window.addEventListener('pagehide', writeDraft);
+
+function draftText(savedAt: string | null, count: number) {
+  const when = savedAt ? new Date(savedAt).toLocaleString(getLang() === 'zh' ? 'zh-CN' : getLang()) : '';
+  return t('draftFound').replace('{time}', when).replace('{n}', String(count));
+}
+function hideDraftOffer() {
+  draftOffered = false;
+  $('draft-bar').hidden = true;
+}
+function offerDraft() {
+  const d = loadDraft();
+  if (!d) return;
+  draftOffered = true;
+  $('draft-text').textContent = draftText(d.savedAt, d.parts);
+  $('draft-bar').hidden = false;
+}
+$('draft-restore').addEventListener('click', () => {
+  const d = loadDraft();
+  hideDraftOffer();
+  if (!d) return;
+  // Restored work is not exported yet: leaving the page still warns.
+  try {
+    if (applyWiring(d.text, false)) say(t('draftRestored'));
+  } catch (err) {
+    say((err as Error).message);
+  }
+});
+$('draft-discard').addEventListener('click', () => {
+  hideDraftOffer();
+  clearDraft();
+  // Edits made while the offer was open become the new draft.
+  if (parts.length) scheduleDraft();
+});
 
 $('program-file').addEventListener('change', (e) => {
   const f = (e.target as HTMLInputElement).files?.[0];
@@ -881,53 +782,7 @@ $('lang').addEventListener('change', (e) => {
 });
 
 // ------------------------------------------------------------------ welcome dialog
-
-const INTRO_KEY = 'pp-board.intro-hidden';
-const intro = $('intro') as HTMLDialogElement;
-function chooseLang(l: 'de' | 'en' | 'zh') {
-  const sel = $('lang') as HTMLSelectElement;
-  sel.value = l;
-  sel.dispatchEvent(new Event('change'));
-}
-function markIntroLang() {
-  for (const b of intro.querySelectorAll<HTMLButtonElement>('[data-lang]')) b.setAttribute('aria-pressed', String(b.dataset.lang === getLang()));
-}
-for (const b of intro.querySelectorAll<HTMLButtonElement>('[data-lang]')) {
-  b.addEventListener('click', () => {
-    chooseLang(b.dataset.lang as 'de' | 'en' | 'zh');
-    markIntroLang();
-  });
-}
-function openIntro() {
-  let hidden = false;
-  try {
-    hidden = localStorage.getItem(INTRO_KEY) === '1';
-  } catch {
-    /* storage blocked: show it every time */
-  }
-  ($('intro-hide') as HTMLInputElement).checked = hidden;
-  markIntroLang();
-  if (!intro.open) intro.showModal();
-}
-// Saved at once (not on close), so a reload right after ticking keeps the choice.
-$('intro-hide').addEventListener('change', () => {
-  try {
-    if (($('intro-hide') as HTMLInputElement).checked) localStorage.setItem(INTRO_KEY, '1');
-    else localStorage.removeItem(INTRO_KEY);
-  } catch {
-    /* storage blocked */
-  }
-});
-$('help').addEventListener('click', openIntro);
-{
-  let hidden = false;
-  try {
-    hidden = localStorage.getItem(INTRO_KEY) === '1';
-  } catch {
-    /* storage blocked */
-  }
-  if (!hidden) openIntro();
-}
+setupIntro();
 
 function applyTexts() {
   document.documentElement.lang = getLang();
@@ -1015,6 +870,7 @@ function step(now: number) {
   }
 }
 
+offerDraft();
 applyTexts();
 setTool('select');
 drawParts();
