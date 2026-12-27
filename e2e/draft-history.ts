@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Part } from '../src/circuit/parts';
 import { exportWiring, importWiring } from '../src/ui/wiring-file';
 import { basicSetup, buttonCircuit, jtagCircuit, without } from '../tests/fixtures';
-import { download, exported, firmware, hide, load, seed, stored } from './recovery';
+import { download, exported, firmware, hide, load, repairTck, seed, setPanelOption, stored } from './recovery';
 
 function versions(parts: Part[] = basicSetup()) {
   const prior = exportWiring(buttonCircuit(false), firmware('button_follow.elf'));
@@ -162,12 +162,9 @@ export function draftHistoryTests() {
     const { prior, current } = versions(without(jtagCircuit(), 'j_tck'));
     await seed(page, current);
     await page.reload();
-    await page.check('#jtag-required');
+    await setPanelOption(page, 'jtag-required', true);
     await page.click('#draft-restore');
-    await page.click('[data-tool="wire"]');
-    await page.click('[data-hole="3J44"]', { force: true });
-    await page.click('[data-hole="1A32"]', { force: true });
-    const repaired = await exported(page);
+    const repaired = await repairTck(page);
     expect(repaired.parts).toHaveLength(jtagCircuit().length);
     expect(repaired.program).toBeUndefined();
     await page.click('#draft-retry-program');
@@ -181,12 +178,12 @@ export function draftHistoryTests() {
     expect(await stored(page)).toBe(saved);
     await page.reload();
     expect(await stored(page)).toBe(saved);
-    await page.check('#jtag-required');
+    await setPanelOption(page, 'jtag-required', true);
     await load(page, await download(page, '#draft-download'));
     await expect(page.locator('#status')).toContainText('led_pd0.elf');
     expect(await exported(page)).toEqual(expected);
     // The older board has no JTAG header. Firefox can retain form state across reloads.
-    await page.uncheck('#jtag-required');
+    await setPanelOption(page, 'jtag-required', false);
     await reimportBoth(page, saved, prior);
   });
 

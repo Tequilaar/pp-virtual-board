@@ -23,6 +23,32 @@ export async function download(page: Page, button = '#export') {
 export const hide = (page: Page) => page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
 export const exported = async (page: Page) => importWiring(await download(page));
 
+// The live status above these controls can move them between mouse down and up.
+export async function setPanelOption(page: Page, id: 'jtag-required' | 'draft-program', checked: boolean) {
+  const option = page.locator('#' + id);
+  await expect(option).toBeVisible();
+  await expect(option).toBeEnabled();
+  if ((await option.isChecked()) !== checked) await option.press('Space');
+  await expect(option).toBeChecked({ checked });
+}
+
+/** The two TCK holes can be a scroll apart after the draft banner opens. */
+export async function repairTck(page: Page) {
+  await expect(page.locator('#draft-retry-program')).toBeVisible();
+  await page.locator('[data-tool="wire"]').click();
+  const start = page.locator('[data-hole="3J44"]');
+  const end = page.locator('[data-hole="1A32"]');
+  await start.scrollIntoViewIfNeeded();
+  await start.click();
+  await expect(start).toHaveClass(/\bpicked\b/);
+  await end.scrollIntoViewIfNeeded();
+  await end.click();
+  await expect(start).not.toHaveClass(/\bpicked\b/);
+  const repaired = await exported(page);
+  expect(repaired.parts).toContainEqual(expect.objectContaining({ kind: 'wire', a: '3J44', b: '1A32' }));
+  return repaired;
+}
+
 // Delay only the chosen file. Control exactly when a completed read reaches the app.
 async function deferRead(page: Page, kind: 'program' | 'wiring') {
   await page.evaluate((type) => {
@@ -301,7 +327,7 @@ export function recoveryTests() {
     const original = exportWiring(parts, program);
     await seed(page, original);
     await page.reload();
-    await page.check('#jtag-required');
+    await setPanelOption(page, 'jtag-required', true);
     await page.click('#draft-restore');
     await expect(page.locator('#draft-retry-program')).toBeVisible();
     await page.click('#draft-retry-program');
@@ -310,10 +336,7 @@ export function recoveryTests() {
     await page.selectOption('#lang', 'en');
     await expect(page.locator('#draft-restore')).toHaveText('Reload entire original draft');
     await expect(page.locator('#draft-retry-program')).toHaveText('Load program onto current board');
-    await page.click('[data-tool="wire"]');
-    await page.click('[data-hole="3J44"]', { force: true });
-    await page.click('[data-hole="1A32"]', { force: true });
-    const repaired = await exported(page);
+    const repaired = await repairTck(page);
     expect(repaired.parts).toHaveLength(parts.length + 1);
     expect(repaired.program).toBeUndefined();
     await hide(page);
@@ -334,7 +357,7 @@ export function recoveryTests() {
   test('a stale program retry cannot flash an older revision or overwrite the new draft', async ({ page }) => {
     await seed(page, exportWiring(basicSetup(), firmware('led_pd0.elf')));
     await page.reload();
-    await page.check('#jtag-required');
+    await setPanelOption(page, 'jtag-required', true);
     await page.click('#draft-restore');
     await expect(page.locator('#draft-retry-program')).toBeVisible();
     await page.uncheck('#jtag-required');

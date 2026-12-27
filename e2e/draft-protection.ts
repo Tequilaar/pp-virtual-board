@@ -4,7 +4,7 @@ import type { Part } from '../src/circuit/parts';
 import { exportWiring, importWiring } from '../src/ui/wiring-file';
 import { basicSetup, buttonCircuit } from '../tests/fixtures';
 import { draftHistoryTests } from './draft-history';
-import { download, exported, firmware, hide, load, seed, stored } from './recovery';
+import { download, exported, firmware, hide, load, seed, setPanelOption, stored } from './recovery';
 
 const wire = (id: string, a: string, b: string): Part => ({ kind: 'wire', id, a, b });
 
@@ -19,7 +19,7 @@ export function draftProtectionTests() {
         await page.reload();
         await page.click('#draft-restore');
       }
-      await page.locator('#draft-program').setChecked(!enabled);
+      await setPanelOption(page, 'draft-program', !enabled);
       await page.evaluate(() => new Promise<void>(ready => {
         void navigator.locks.request('pp-board.draft', () => new Promise<void>(release => {
           window.addEventListener('release-lock', () => release(), { once: true });
@@ -30,7 +30,7 @@ export function draftProtectionTests() {
       await load(page, exportWiring(parts));
       await expect.poll(() => page.evaluate(async () =>
         (await navigator.locks.query()).pending?.some(lock => lock.name === 'pp-board.draft'))).toBe(true);
-      await page.locator('#draft-program').setChecked(enabled);
+      await setPanelOption(page, 'draft-program', enabled);
       await page.evaluate(() => { window.dispatchEvent(new Event('release-lock')); });
       // No pagehide, subsequent edit or visibility change to trigger a second save.
       await expect.poll(() => stored(page)).not.toBe(original);
