@@ -11,8 +11,10 @@ permissions:
 
 jobs:
   unit:
-    name: Unit tests (Ubuntu, avr-gcc)
+    name: Type check, unit tests and production build
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.site.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,13 +25,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gcc-avr avr-libc binutils-avr
       - run: avr-gcc --version | head -1
       - run: npm ci
-      - run: npx tsc -p .
+      - run: npm run typecheck
       - run: npm test
+      - run: npm run build
+      - id: site
+        name: Record the build identity and every file digest
+        run: |
+          digest="$(node tools/release.mjs digest dist)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: dist
+          if-no-files-found: error
+          overwrite: true
       - name: Keep the compiled test firmware for the browser jobs
         uses: actions/upload-artifact@v4
         with:
           name: firmware
           path: build/firmware
+          if-no-files-found: error
+          overwrite: true
 
   browsers:
     name: Browsers on ${{ matrix.os }}
@@ -51,10 +67,20 @@ jobs:
         with:
           name: firmware
           path: build/firmware
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist
       - run: npm ci
       - name: Install Playwright browsers (Firefox, WebKit; Chrome/Edge come with the runner)
         run: npx playwright install --with-deps firefox webkit
-      - run: npx playwright test
+      - run: npm run test:e2e
+      - name: Verify the downloaded build
+        env:
+          EXPECTED_DIGEST: ${{ needs.unit.outputs.digest }}
+        run: node tools/release.mjs verify dist
+      - name: Accept the downloaded files under the Pages prefix
+        run: npm run test:prod
       - name: Screenshots and traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -62,3 +88,21 @@ jobs:
           name: e2e-${{ matrix.os }}
           path: test-results
           if-no-files-found: ignore
+          overwrite: true
+
+  accept:
+    name: Record the accepted main build for this attempt
+    needs: [unit, browsers]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          DIGEST: ${{ needs.unit.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST" > site.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: accepted-${{ github.run_attempt }}
+          path: site.sha256
+          if-no-files-found: error

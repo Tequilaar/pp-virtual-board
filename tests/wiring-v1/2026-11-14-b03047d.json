@@ -1,0 +1,28 @@
+{
+ "format": "pp-virtual-board/wiring",
+ "version": 1,
+ "savedAt": "2026-11-14T13:08:01.000Z",
+ "parts": [
+  {
+   "kind": "power",
+   "id": "PWR",
+   "railPair": 0,
+   "large": true
+  },
+  {
+   "kind": "mcu",
+   "id": "U1",
+   "block": 1,
+   "col": 15,
+   "bridge": true
+  },
+  {
+   "kind": "jtag",
+   "id": "JTAG",
+   "block": 1,
+   "row": "H",
+   "col": 24,
+   "rst": "2B23"
+  }
+ ]
+}

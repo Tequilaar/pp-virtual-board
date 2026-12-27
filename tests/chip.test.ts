@@ -5,13 +5,23 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PinState } from 'avr8js';
-import { FirmwareError, loadFirmware } from '../src/chip/firmware';
+import { ATMEGA1284P, timer0, timer2 } from '../src/chip/atmega1284p';
+import { FirmwareError, isCompatibleDevice, loadFirmware } from '../src/chip/firmware';
 import { Mcu1284P } from '../src/chip/mcu';
 import { boot, fwPath, intervals, recordEdges } from './helpers';
 
 const MS = 20_000; // cycles per millisecond at 20 MHz
 
 describe('firmware loading', () => {
+  it('accepts absent device notes and case variants, and requires an exact model when supplied', () => {
+    for (const device of [undefined, '', ATMEGA1284P.name, 'ATMEGA1284P', 'atmega1284p']) {
+      expect(isCompatibleDevice(device)).toBe(true);
+    }
+    for (const device of ['atmega1284', 'atmega328p', 'ATmega1284P-PU', 'atmega1284p ']) {
+      expect(isCompatibleDevice(device)).toBe(false);
+    }
+  });
+
   it('reads the device name from an avr-gcc ELF', () => {
     const fw = loadFirmware(new Uint8Array(readFileSync(fwPath('gpio_delay.elf'))));
     expect(fw.device).toBe('atmega1284p');
@@ -21,6 +31,8 @@ describe('firmware loading', () => {
   it('warns when the program was built for another MCU', () => {
     const fw = loadFirmware(new Uint8Array(readFileSync(fwPath('wrong_mcu.elf'))));
     expect(fw.device).toBe('atmega328p');
+    expect(isCompatibleDevice(fw.device)).toBe(false);
+    expect(fw.warnings[0]).toContain(ATMEGA1284P.name);
     expect(fw.warnings[0]).toMatch(/atmega328p/);
   });
 
@@ -34,17 +46,9 @@ describe('firmware loading', () => {
 
   it('a truncated or damaged ELF gives a loader error, never a raw exception', () => {
     const full = new Uint8Array(readFileSync(fwPath('gpio_delay.elf')));
-    const outcomes = new Set<string>();
     for (let n = 4; n < full.length; n += Math.max(1, Math.floor(full.length / 400))) {
-      try {
-        loadFirmware(full.slice(0, n));
-        outcomes.add('loaded');
-      } catch (err) {
-        expect(err).toBeInstanceOf(FirmwareError);
-        outcomes.add((err as FirmwareError).code);
-      }
+      expect(() => loadFirmware(full.subarray(0, n)), 'truncated at byte ' + n).toThrow(FirmwareError);
     }
-    expect(outcomes).toContain('elf-format');
     // Garbage in the program headers.
     const bad = full.slice();
     new DataView(bad.buffer).setUint32(28, 0xfffffff0, true); // e_phoff far beyond the file
@@ -184,7 +188,7 @@ describe('PWM output pins (OC1A = PD5, OC1B = PD4)', () => {
     expect(measure(b).highs.every((h) => h < 20_000)).toBe(true);
   });
 
-  // Datasheet: fast PWM high time = (OCR + 1) timer clocks. avr8js alone gives OCR clocks; corrected in mcu.ts.
+  // Datasheet: fast PWM high time = (OCR + 1) timer clocks. avr8js alone gives OCR clocks; corrected in timer.ts.
   it('PD5 (OC1A): high (OCR1A+1)*8 = 30000 cycles = 1.5 ms', () => {
     expect(new Set(measure(a).highs)).toEqual(new Set([30_000]));
   });
@@ -213,6 +217,29 @@ describe('memory', () => {
 });
 
 describe('fast PWM extremes (datasheet: OCR = BOTTOM gives a spike, OCR = TOP constant high)', () => {
+  it('services OCR1A TOP, ICR3 TOP and overflow ISRs without an OC pin connection', () => {
+    const m = boot('pwm_top');
+    m.run(20 * 648 + 400);
+    expect([0x3e, 0x4a, 0x4b].map(reg => m.cpu.data[reg])).toEqual([20, 20, 20]);
+  });
+
+  for (const [num, cfg] of [[0, timer0], [2, timer2]] as const) {
+    it(`Timer${num} raises both compare flags at TOP and clears them independently`, () => {
+      const m = new Mcu1284P(new Uint8Array([0xff, 0xcf])); // two-clock instructions
+      const { cpu } = m;
+      cpu.writeData(cfg.OCRA, 3);
+      cpu.writeData(cfg.OCRB, 3);
+      cpu.writeData(cfg.TCCRA, 3);
+      cpu.writeData(cfg.TCCRB, 9); // WGM 7, /1
+      m.run(20);
+      expect(cpu.data[cfg.TIFR]).toBe(cfg.OCFA | cfg.OCFB | cfg.TOV);
+      cpu.writeData(cfg.TIFR, cfg.OCFA);
+      expect(cpu.data[cfg.TIFR]).toBe(cfg.OCFB | cfg.TOV);
+      cpu.writeData(cfg.TIFR, cfg.TOV);
+      expect(cpu.data[cfg.TIFR]).toBe(cfg.OCFB);
+    });
+  }
+
   it('OCR1A = 0: one timer clock (8 cycles) high per 20 ms period', () => {
     const mcu = boot('pwm_edges');
     const a = recordEdges(mcu, 'D', 5);

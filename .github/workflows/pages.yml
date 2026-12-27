@@ -1,4 +1,4 @@
-# Publishes the web app to GitHub Pages. Manual only: run it from the Actions tab.
+# Manual only. Use CI's exact site and its acceptance record, with no second build.
 name: Deploy to GitHub Pages
 
 on:
@@ -6,38 +6,54 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  # Publish only what was tested: the main branch, at a commit whose CI run passed.
   check:
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
+    outputs:
+      run_key: ${{ steps.ci.outputs.run_key }}
     steps:
-      - name: Main branch and green CI for this commit
+      - name: Require main
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select the latest successful main CI attempt for the current tip
+        id: ci
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash tools/pages-check.sh >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: accepted-${{ steps.ci.outputs.attempt }}
+          path: receipt
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify the exact files tested on all platforms
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Deploy only from main (this run is on $GITHUB_REF)."
-            exit 1
-          fi
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq '.total_count')
-          if [ "$passed" -lt 1 ]; then
-            echo "::error::CI has not passed for $GITHUB_SHA yet. Wait for the CI run (or fix it), then deploy again."
-            exit 1
-          fi
-          echo "CI passed for $GITHUB_SHA."
+          export EXPECTED_DIGEST="$(cat receipt/site.sha256)"
+          node tools/release.mjs verify dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
 
   deploy:
     needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       pages: write
       id-token: write
     environment:
@@ -45,15 +61,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npx vite build
+          persist-credentials: false
+      - name: Reject stale approvals after a new commit, CI run or rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RUN: ${{ needs.check.outputs.run_key }}
+        run: bash tools/pages-check.sh
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
       - id: deployment
         uses: actions/deploy-pages@v4

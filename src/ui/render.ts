@@ -1,7 +1,7 @@
 /** SVG drawing of the board and its parts. Pure DOM construction, no simulation logic. */
 import { BLOCKS, COLUMNS, RAIL_PAIRS, ROWS, dipHole, dipRows } from '../circuit/breadboard';
-import { DIP40_PINS, JTAG_PLUG_PINS, LARGE_POWER_COLS, type Part } from '../circuit/parts';
-import { HEIGHT, LEFT, P, WIDTH, allHoles, blockBounds, colX, holePos, railBounds, railY, rowY } from './layout';
+import { DIP40_PINS, L293D_PINS, JTAG_PLUG_PINS, LARGE_POWER_COLS, type Part } from '../circuit/parts';
+import { HEIGHT, LEFT, P, WIDTH, allHoles, blockBounds, colX, gateLayout, holePos, railBounds, railY, rowY } from './layout';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -154,26 +154,72 @@ export function drawPart(p: Part): SVGGElement {
       );
       break;
     }
+    case 'motor': {
+      const a = holePos(p.a)!, b = holePos(p.b)!;
+      const m = mid(a, b);
+      g.append(
+        svg('title', {}, [p.id]),
+        legs(a, b),
+        svg('g', { transform: `translate(${m.x} ${m.y})` }, [
+          svg('circle', { r: 13, fill: '#bcc8d2', stroke: '#4c5966', 'stroke-width': 1.3 }),
+          svg('circle', { r: 10, fill: '#24384b' }),
+          svg('g', { class: 'rotor' }, [
+            svg('path', { d: 'M-2 -9 H2 L1 -4 H-1 Z', fill: '#ffcb57' }),
+            svg('circle', { r: 3.2, fill: '#d3a768', stroke: '#9d7134' }),
+            svg('path', { d: 'M-2 0 H2', stroke: '#553918' }),
+          ]),
+        ]),
+        svg('circle', { cx: a.x, cy: a.y, r: 3, fill: '#d44943' }),
+        svg('circle', { cx: b.x, cy: b.y, r: 3, fill: '#202630' }),
+        svg('text', { x: m.x, y: m.y - 15, class: 'part-label' }, [p.id.slice(0, 10)]),
+      );
+      break;
+    }
+    case 'photogate': {
+      const { x, y, leads } = gateLayout(p);
+      for (const { pad, tip, color } of leads) {
+        g.append(svg('line', { x1: pad.x, y1: pad.y, x2: tip.x, y2: tip.y, stroke: color, 'stroke-width': 2.5 }));
+      }
+      g.append(
+        svg('title', {}, [`${p.id} → ${p.motor} · ${p.slots} ×`]),
+        svg('rect', { x: x - 24, y: y - 9, width: 48, height: 17, rx: 3, fill: '#1b625b', stroke: '#153c39' }),
+      );
+      for (const { pad, label } of leads) {
+        g.append(svg('circle', { cx: pad.x, cy: pad.y, r: 2.4, fill: '#edcf82' }),
+          svg('text', { x: pad.x, y: y - 1, class: 'tiny-label' }, [label]));
+      }
+      g.append(svg('rect', { x: x - 8, y: y - 17, width: 16, height: 8, rx: 2, fill: '#212631' }),
+        svg('circle', { cx: x, cy: y - 13, r: 2.5, class: 'gate-light' }));
+      for (const { key, tip, color, label, hole } of leads) {
+        g.append(svg('circle', { cx: tip.x, cy: tip.y, r: 4, fill: color, stroke: '#fff', 'data-leg': key },
+          [svg('title', {}, [`${label} · ${hole}`])]));
+      }
+      break;
+    }
+    case 'l293d':
     case 'mcu': {
-      const first = holePos(dipHole(p.block, p.col, 40, 1, p.rotated, p.bridge))!;
+      const names = p.kind === 'mcu' ? DIP40_PINS : L293D_PINS;
+      const rotated = p.kind === 'mcu' && p.rotated;
+      const bridge = p.kind === 'mcu' && p.bridge;
+      const first = holePos(dipHole(p.block, p.col, names.length, 1, rotated, bridge))!;
       const x0 = colX(p.col) - P * 0.55;
-      const x1 = colX(p.col + 19) + P * 0.55;
-      const [[tb, tr], [bb, br]] = dipRows(p.block, p.bridge);
+      const x1 = colX(p.col + names.length / 2 - 1) + P * 0.55;
+      const [[tb, tr], [bb, br]] = dipRows(p.block, bridge);
       const yTop = rowY(tb, tr) - P * 0.15;
       const yBot = rowY(bb, br) + P * 0.15;
       g.append(svg('rect', { x: x0, y: yTop, width: x1 - x0, height: yBot - yTop, rx: 2, class: 'chip-body' }));
-      const notchX = p.rotated ? x1 : x0;
-      g.append(svg('path', { d: `M${notchX} ${(yTop + yBot) / 2 - 5} a5 5 0 0 ${p.rotated ? 0 : 1} 0 10`, class: 'chip-notch' }));
-      DIP40_PINS.forEach((name, i) => {
-        const h = holePos(dipHole(p.block, p.col, 40, i + 1, p.rotated, p.bridge))!;
+      const notchX = rotated ? x1 : x0;
+      g.append(svg('path', { d: `M${notchX} ${(yTop + yBot) / 2 - 5} a5 5 0 0 ${rotated ? 0 : 1} 0 10`, class: 'chip-notch' }));
+      names.forEach((name, i) => {
+        const h = holePos(dipHole(p.block, p.col, names.length, i + 1, rotated, bridge))!;
         const inner = h.y < (yTop + yBot) / 2 ? h.y + 9 : h.y - 5;
         g.append(
           svg('rect', { x: h.x - 3, y: h.y - 3, width: 6, height: 6, class: 'chip-pin' }),
           svg('text', { x: h.x, y: inner, class: 'pin-label', 'data-pin': name }, [name]),
         );
       });
-      g.append(svg('circle', { cx: first.x, cy: first.y + (p.rotated ? 9 : -9), r: 1.6, class: 'pin1-dot' }));
-      g.append(svg('text', { x: (x0 + x1) / 2, y: (yTop + yBot) / 2 + 3, class: 'chip-name' }, ['ATMEGA1284P-PU']));
+      g.append(svg('circle', { cx: first.x, cy: first.y + (rotated ? 9 : -9), r: 1.6, class: 'pin1-dot' }));
+      g.append(svg('text', { x: (x0 + x1) / 2, y: (yTop + yBot) / 2 + 3, class: 'chip-name' }, [p.kind === 'mcu' ? 'ATMEGA1284P-PU' : 'L293D']));
       break;
     }
     case 'encoder': {
@@ -358,7 +404,11 @@ export interface LcdViewData {
 export function lcdKey(view: LcdViewData | null, blinkPhase: boolean) {
   if (!view) return 'none';
   const bl = Math.min(1, view.backlight / 0.005);
-  return `${view.lines.flat().join(',')}|${view.contrast.toFixed(2)}|${bl.toFixed(2)}|${view.displayOn}|${JSON.stringify(view.cursor)}|${JSON.stringify(view.blink)}|${blinkPhase}`;
+  const codes = view.lines.flat();
+  // CGRAM can change the pixels of a visible character without touching its DDRAM code.
+  const custom = new Set(codes.filter((code) => code >= 0 && code < 16));
+  const glyphs = Array.from(custom, (code) => view.glyph(code).join('.')).join('/');
+  return `${codes.join(',')}|${glyphs}|${view.contrast.toFixed(2)}|${bl.toFixed(2)}|${view.displayOn}|${JSON.stringify(view.cursor)}|${JSON.stringify(view.blink)}|${!!view.blink && blinkPhase}`;
 }
 
 /**

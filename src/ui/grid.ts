@@ -1,21 +1,21 @@
 /** Hole arithmetic on the breadboard grid: moving by rows and columns, strips. Pure, no DOM. */
-import { ROWS, isHole, stripOf } from '../circuit/breadboard';
-import { allHoles } from './layout';
+import { ROWS, allHoles, isHole, parseHole, railHole, stripOf, terminalHole } from '../circuit/breadboard';
 
 /** Hole rows in screen order (rails and terminal rows), for moving parts by whole rows and columns. */
-const LINES: string[] = [];
-for (let pair = 0; pair < 5; pair++) {
-  LINES.push(`R${pair}-`, `R${pair}+`);
-  if (pair < 4) for (const r of ROWS) LINES.push(`${pair + 1}${r}`);
-}
+const STRIDE = 2 + ROWS.length;
 
-export function holeLine(hole: string): { line: number; col: number } | null {
-  const m = /^(R[0-4][+-]|[1-4][A-J])(\d+)$/.exec(hole);
-  return m ? { line: LINES.indexOf(m[1]), col: Number(m[2]) } : null;
+export function holeLine(id: string): { line: number; col: number } | null {
+  const hole = parseHole(id);
+  if (!hole) return null;
+  const line = hole.kind === 'rail' ? hole.pair * STRIDE + (hole.sign === '-' ? 0 : 1)
+    : (hole.block - 1) * STRIDE + 2 + ROWS.indexOf(hole.row);
+  return { line, col: hole.col };
 }
 
 function holeAt(line: number, col: number): string | null {
-  const id = line >= 0 && line < LINES.length ? `${LINES[line]}${col}` : '';
+  if (line < 0 || !Number.isInteger(line)) return null;
+  const pair = Math.floor(line / STRIDE), row = line % STRIDE;
+  const id = row < 2 ? railHole(pair, row === 0 ? '-' : '+', col) : terminalHole(pair + 1, ROWS[row - 2], col);
   return isHole(id) ? id : null;
 }
 
@@ -27,18 +27,11 @@ export function shiftHole(hole: string, dLine: number, dCol: number): string | n
 
 /** Shift a hole id by columns / rows within its own block (or rail); null if the result does not exist. */
 export function offsetHole(hole: string, dCol: number, dRow = 0): string | null {
-  const t = /^([1-4])([A-J])(\d+)$/.exec(hole);
-  if (t) {
-    const row = ROWS[ROWS.indexOf(t[2] as (typeof ROWS)[number]) + dRow];
-    const id = row ? `${t[1]}${row}${Number(t[3]) + dCol}` : '';
-    return isHole(id) ? id : null;
-  }
-  const r = /^R([0-4])([+-])(\d+)$/.exec(hole);
-  if (r && dRow === 0) {
-    const id = `R${r[1]}${r[2]}${Number(r[3]) + dCol}`;
-    return isHole(id) ? id : null;
-  }
-  return null;
+  const h = parseHole(hole);
+  if (!h || (h.kind === 'rail' && dRow !== 0)) return null;
+  const id = h.kind === 'rail' ? railHole(h.pair, h.sign, h.col + dCol)
+    : terminalHole(h.block, ROWS[ROWS.indexOf(h.row) + dRow], h.col + dCol);
+  return isHole(id) ? id : null;
 }
 
 /** All holes of each metal strip, in drawing order. */

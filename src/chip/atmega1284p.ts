@@ -17,6 +17,7 @@ import {
   timer2Config,
   usart0Config,
 } from 'avr8js';
+import { BOARD_HZ } from '../clock';
 
 export const ATMEGA1284P = {
   name: 'ATmega1284P',
@@ -27,7 +28,7 @@ export const ATMEGA1284P = {
   /** EEPROM in bytes (E2END 0xFFF). */
   eepromBytes: 0x1000,
   /** The reference board runs at 20 MHz. */
-  defaultFrequency: 20_000_000,
+  defaultFrequency: BOARD_HZ,
 } as const;
 
 /** Vector number (as in avr-libc's *_vect_num) to avr8js word address. */

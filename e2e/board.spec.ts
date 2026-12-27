@@ -81,7 +81,7 @@ test('lab power board and the 8-pin programming plug, as on the reference board'
   await clickHole(page, '1H24');
   // The RST lead starts in a free hole of the RESET strip (chip pin 9 at 2A23).
   expect(await sim(page, 'pp.parts.find((p) => p.kind === "jtag")')).toMatchObject({ block: 1, row: 'H', col: 24, rst: '2B23' });
-  expect(await sim(page, 'pp.sim.jtagCheck()')).toEqual(expect.not.arrayContaining(['TCK-PC2', 'TMS-PC3', 'TDO-PC4', 'TDI-PC5', 'RST-RESET']));
+  expect(await sim(page, 'pp.sim.jtagCheck()')).toEqual(['power', 'VCC-VCC', 'GND1']);
   // Covered holes: under the power board and the plug's two middle positions.
   await page.locator('[data-tool="wire"]').click();
   await clickHole(page, '1C5');
@@ -327,18 +327,21 @@ test('a program saved in a wiring file goes through the same checks; an internal
   const fw = loadFirmware(new Uint8Array(flash));
   const file = (device?: string) =>
     Buffer.from(JSON.stringify({ format: 'pp-virtual-board/wiring', version: 1, savedAt: '', parts: basicSetup(), program: { name: 'led.elf', base64: Buffer.from(fw.flash).toString('base64'), ...(device ? { device } : {}) } }));
-  // JTAG option on, no JTAG connection on the board: the wiring loads, its program does not.
+  // Refusing an embedded program rejects the whole file, even on an empty board.
   await page.check('#jtag-required');
   await page.setInputFiles('#wiring-file', { name: 'a.json', mimeType: 'application/json', buffer: file() });
-  await expect(page.locator('#hint')).toContainText('mitgespeicherte Programm aber nicht');
+  await expect(page.locator('#hint')).toContainText('Import abgelehnt');
   await expect(page.locator('#hint')).toContainText('kein JTAG-Anschluss');
-  expect(await sim(page, 'pp.parts.length')).toBe(basicSetup().length);
+  expect(await sim(page, 'pp.parts.length')).toBe(0);
+  await expect(page.locator('#undo')).toBeDisabled();
   expect(await sim(page, 'pp.sim.status.programLoaded')).toBe(false);
   await page.uncheck('#jtag-required');
   // Built for another chip: refused like a loaded file.
   await page.setInputFiles('#wiring-file', { name: 'b.json', mimeType: 'application/json', buffer: file('atmega328p') });
   await expect(page.locator('#hint')).toContainText('Programmieren abgelehnt');
   expect(await sim(page, 'pp.sim.status.programLoaded')).toBe(false);
+  expect(await sim(page, 'pp.parts.length')).toBe(0);
+  await expect(page.locator('#undo')).toBeDisabled();
   // Accepted otherwise.
   await page.setInputFiles('#wiring-file', { name: 'c.json', mimeType: 'application/json', buffer: file('atmega1284p') });
   await expect.poll(() => sim(page, 'pp.sim.status.running'), { timeout: 10_000 }).toBe(true);
@@ -399,14 +402,22 @@ test('drag to move, drag a leg end, R rotates the chip, undo/redo by keys and bu
     await page.mouse.up();
   };
 
-  // Move the 330 Ω resistor two columns to the right: the LED loses its connection.
+  // Two columns right would reuse the later ground wire's hole. Reject the entire move.
   await page.locator('[data-part="r1"]').scrollIntoViewIfNeeded();
   const body = (await page.locator('[data-part="r1"] .res-body').boundingBox())!;
   const c29 = await holeCenter(page, '1J29');
+  const c30 = await holeCenter(page, '1J30');
   const c31 = await holeCenter(page, '1J31');
   const from = { x: body.x + body.width / 2, y: body.y + body.height / 2 };
   await drag(from, { x: from.x + (c31.x - c29.x), y: from.y });
-  expect(await part('r1')).toMatchObject({ a: '1J31', b: '2A31' });
+  await expect(page.locator('#hint')).toContainText('2A31');
+  await expect(page.locator('#hint')).toContainText('belegt');
+  expect(await part('r1')).toMatchObject({ a: '1J29', b: '2A29' });
+  await expect.poll(ledOn).toBe(true);
+
+  // One column right is free: the LED loses its connection.
+  await drag(from, { x: from.x + (c30.x - c29.x), y: from.y });
+  expect(await part('r1')).toMatchObject({ a: '1J30', b: '2A30' });
   await expect.poll(ledOn).toBe(false);
 
   // Undo / redo with the keyboard, then undo with the button.
@@ -414,7 +425,7 @@ test('drag to move, drag a leg end, R rotates the chip, undo/redo by keys and bu
   expect(await part('r1')).toMatchObject({ a: '1J29', b: '2A29' });
   await expect.poll(ledOn).toBe(true);
   await page.keyboard.press('ControlOrMeta+y');
-  expect(await part('r1')).toMatchObject({ a: '1J31' });
+  expect(await part('r1')).toMatchObject({ a: '1J30' });
   await page.click('#undo');
   expect(await part('r1')).toMatchObject({ a: '1J29' });
   await expect(page.locator('#redo')).toBeEnabled();
@@ -506,7 +517,7 @@ test('automatic draft: offered after a reload, restored or discarded', async ({ 
   await expect.poll(() => page.evaluate(() => localStorage.getItem('pp-board.draft') !== null)).toBe(true);
   await page.reload();
   await expect(page.locator('#draft-bar')).toBeVisible();
-  await expect(page.locator('#draft-text')).toContainText('1 Bauteile');
+  await expect(page.locator('#draft-text')).toContainText('1 Bauteil)');
   expect(await sim(page, 'pp.parts.length')).toBe(0);
   // While the offer is open, new edits do not overwrite the stored draft.
   await page.click('[data-tool="wire"]');

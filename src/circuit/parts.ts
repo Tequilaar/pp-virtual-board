@@ -1,3 +1,5 @@
+import { dipHole } from './breadboard';
+
 /**
  * Parts that can be placed on the board. A part is plain data (so a wiring file can store it);
  * its behaviour lives in the simulator.
@@ -17,6 +19,11 @@ export type Part =
   | { kind: 'encoder'; id: string; a: string; c: string; b: string; sw1: string; sw2: string }
   /** Hobby servo on its 3-pin cable: GND (brown), +5 V (red), signal (orange). */
   | { kind: 'servo'; id: string; gnd: string; vcc: string; signal: string }
+  /** L293D in DIP-16, notch left, pin 1 in row F. */
+  | { kind: 'l293d'; id: string; block: number; col: number }
+  | { kind: 'motor'; id: string; a: string; b: string }
+  /** Active-low optical module. Its mechanical coupling is independent of its wiring. */
+  | { kind: 'photogate'; id: string; gnd: string; vcc: string; signal: string; motor: string; slots: number }
   /**
    * EA W162B-N3LW 2×16 character LCD (HD44780) with its 16-pin header in one row of a terminal block,
    * pin 1 at `col`: 1 VSS, 2 VDD, 3 VEE, 4 RS, 5 R/W, 6 E, 7–14 D0–D7, 15 LED+, 16 LED−.
@@ -60,6 +67,9 @@ export function partLegs(p: Part): Record<string, string> {
       return { anode: p.anode, cathode: p.cathode };
     case 'encoder':
       return { a: p.a, c: p.c, b: p.b, sw1: p.sw1, sw2: p.sw2 };
+    case 'l293d':
+      return Object.fromEntries(L293D_PINS.map((_, i) => [`p${i + 1}`, dipHole(p.block, p.col, 16, i + 1)]));
+    case 'photogate':
     case 'servo':
       return { gnd: p.gnd, vcc: p.vcc, signal: p.signal };
     case 'lcd':
@@ -80,6 +90,11 @@ export function partLegs(p: Part): Record<string, string> {
 
 /** LCD header pin names in order (pin 1 … 16). */
 export const LCD_PINS = ['VSS', 'VDD', 'VEE', 'RS', 'RW', 'E', 'D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'LED+', 'LED-'] as const;
+
+export const L293D_PINS = [
+  'EN12', '1A', '1Y', 'GND', 'GND', '2Y', '2A', 'VCC2',
+  'EN34', '3A', '3Y', 'GND', 'GND', '4Y', '4A', 'VCC1',
+] as const;
 
 /** Columns the plug body covers without a contact (positions 3 and 4). */
 export const JTAG_PLUG_GAPS = [2, 3] as const;

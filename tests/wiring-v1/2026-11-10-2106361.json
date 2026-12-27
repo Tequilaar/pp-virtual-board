@@ -1,0 +1,93 @@
+{
+ "format": "pp-virtual-board/wiring",
+ "version": 1,
+ "savedAt": "2026-11-10T18:21:25.000Z",
+ "parts": [
+  {
+   "kind": "power",
+   "id": "PWR",
+   "railPair": 0
+  },
+  {
+   "kind": "mcu",
+   "id": "U1",
+   "block": 1,
+   "col": 16,
+   "rotated": true
+  },
+  {
+   "kind": "jtag",
+   "id": "JTAG",
+   "block": 3,
+   "col": 40
+  },
+  {
+   "kind": "wire",
+   "id": "w1",
+   "a": "R0+3",
+   "b": "R1+3",
+   "color": "#2f7de1"
+  },
+  {
+   "kind": "resistor",
+   "id": "R2",
+   "a": "1A4",
+   "b": "1A6",
+   "ohms": 330
+  },
+  {
+   "kind": "led",
+   "id": "LED3",
+   "anode": "1B6",
+   "cathode": "1B9",
+   "color": "green"
+  },
+  {
+   "kind": "button",
+   "id": "S4",
+   "a": "1E10",
+   "b": "1F10"
+  },
+  {
+   "kind": "capacitor",
+   "id": "C5",
+   "a": "2H4",
+   "b": "R2-4",
+   "farads": 3.3e-11
+  },
+  {
+   "kind": "crystal",
+   "id": "Q6",
+   "a": "2J4",
+   "b": "2J5",
+   "hz": 20000000
+  },
+  {
+   "kind": "encoder",
+   "id": "ENC7",
+   "a": "3C50",
+   "c": "3C51",
+   "b": "3C52",
+   "sw1": "3H50",
+   "sw2": "3H52"
+  },
+  {
+   "kind": "servo",
+   "id": "SERVO8",
+   "gnd": "4H24",
+   "vcc": "4H25",
+   "signal": "4H26"
+  },
+  {
+   "kind": "lcd",
+   "id": "LCD9",
+   "block": 4,
+   "row": "A",
+   "col": 4
+  }
+ ],
+ "program": {
+  "name": "loop.hex",
+  "base64": "/88="
+ }
+}

@@ -2,10 +2,12 @@
  * Where a part goes when the user clicks a hole, and where it ends up when dragged. Pure rules, no DOM:
  * each function returns the new part or the reason (an i18n key) why it does not fit.
  */
-import { dipHole, isHole, stripOf } from '../circuit/breadboard';
+import { allHoles, dipHole, isHole, parseHole, stripOf, terminalHole } from '../circuit/breadboard';
+import { Circuit } from '../circuit/circuit';
 import { type Part, partLegs } from '../circuit/parts';
-import { coveredHoles, occupiedHoles } from '../circuit/validate';
+import { coveredHoles, occupiedHoles, validateParts } from '../circuit/validate';
 import { offsetHole, shiftHole, holeLine, stripHoles } from './grid';
+import { holePos, P } from './layout';
 import type { Key } from './i18n';
 
 export type Placement = { part: Part } | { error: Key };
@@ -14,119 +16,191 @@ export interface Taken {
   has(hole: string): boolean;
 }
 
-const TERMINAL = /^([1-4])([A-J])(\d+)$/;
+function terminalAt(id: string) {
+  const hole = parseHole(id);
+  return hole?.kind === 'terminal' ? hole : null;
+}
+
 const fits = (holes: (string | null)[], taken: Taken) => holes.every((h) => h !== null && isHole(h) && !taken.has(h));
+
+/** Imported boards can already use any of the default names. Reserve
+ * references to removed motors too, so placement cannot retarget a gate. */
+export function idInUse(parts: Part[], id: string) {
+  return parts.some(p => p.id === id || (p.kind === 'photogate' && p.motor === id));
+}
+
+function uniqueId(parts: Part[], preferred: string) {
+  if (!idInUse(parts, preferred)) return preferred;
+  let suffix = 2;
+  while (idInUse(parts, preferred + '_' + suffix)) suffix++;
+  return preferred + '_' + suffix;
+}
 
 /**
  * The chip with its left end at the clicked column. Rows E/F: across the centre gap; rows J/A: across the rail pair
  * between two blocks (as on the reference board).
  */
-export function mcuAt(hole: string, taken: Taken, rotated: boolean): Placement {
-  const m = /^([1-4])([EFJA])(\d+)$/.exec(hole);
-  if (!m) return { error: 'mcuPlace' };
-  const col = Number(m[3]);
-  const bridge = m[2] === 'J' || m[2] === 'A';
-  const block = Number(m[1]) - (m[2] === 'A' ? 1 : 0);
-  const part: Part = { kind: 'mcu', id: 'U1', block, col, ...(rotated ? { rotated: true } : {}), ...(bridge ? { bridge: true } : {}) };
-  if (col > 41 || block < 1 || (bridge && block > 3) || !fits([...occupiedHoles(part), ...coveredHoles(part)], taken)) return { error: 'mcuPlace' };
+export function mcuAt(hole: string, taken: Taken, rotated: boolean, parts: Part[] = []): Placement {
+  const h = terminalAt(hole);
+  if (!h || !'EFJA'.includes(h.row)) return { error: 'mcuPlace' };
+  const { col, row } = h;
+  const bridge = row === 'J' || row === 'A';
+  const block = h.block - (row === 'A' ? 1 : 0);
+  const part: Part = { kind: 'mcu', id: uniqueId(parts, 'U1'), block, col, ...(rotated ? { rotated: true } : {}), ...(bridge ? { bridge: true } : {}) };
+  if (!fits([...occupiedHoles(part), ...coveredHoles(part)], taken)) return { error: 'mcuPlace' };
   return { part };
 }
 
 /** Encoder: A, C, B in a row from the clicked hole; the push switch three rows away (towards the block's other half). */
 export function encoderAt(hole: string, taken: Taken, id: string): Placement {
-  if (hole.startsWith('R')) return { error: 'encoderPlace' };
+  if (!terminalAt(hole)) return { error: 'encoderPlace' };
   const c = offsetHole(hole, 1);
   const b = offsetHole(hole, 2);
-  const up = offsetHole(hole, 0, -3) ? -3 : 3;
-  const sw1 = offsetHole(hole, 0, up);
-  const sw2 = offsetHole(hole, 2, up);
-  if (!fits([hole, c, b, sw1, sw2], taken)) return { error: 'encoderPlace' };
-  return { part: { kind: 'encoder', id, a: hole, c: c!, b: b!, sw1: sw1!, sw2: sw2! } };
+  if (!c || !b || !fits([hole, c, b], taken)) return { error: 'encoderPlace' };
+  for (const step of [-3, 3]) {
+    const sw1 = offsetHole(hole, 0, step);
+    const sw2 = offsetHole(hole, 2, step);
+    if (!sw1 || !sw2 || taken.has(sw1) || taken.has(sw2)) continue;
+    const part: Part = { kind: 'encoder', id, a: hole, c, b, sw1, sw2 };
+    if (!validateParts([part]).length) return { part };
+  }
+  return { error: 'encoderPlace' };
 }
 
 /** Servo cable: GND at the clicked hole, then +5 V and signal. */
 export function servoAt(hole: string, taken: Taken, id: string): Placement {
   const vcc = offsetHole(hole, 1);
   const signal = offsetHole(hole, 2);
-  if (!fits([hole, vcc, signal], taken)) return { error: 'servoPlace' };
-  return { part: { kind: 'servo', id, gnd: hole, vcc: vcc!, signal: signal! } };
+  if (!vcc || !signal || !fits([hole, vcc, signal], taken)) return { error: 'servoPlace' };
+  const part: Part = { kind: 'servo', id, gnd: hole, vcc, signal };
+  const problems = validateParts([part]);
+  if (problems.some(p => p.code === 'pins-share-strip')) return { error: 'servoRail' };
+  return problems.length ? { error: 'servoPlace' } : { part };
+}
+
+export function driverAt(hole: string, taken: Taken, id: string): Placement {
+  const h = terminalAt(hole);
+  if (!h || (h.row !== 'E' && h.row !== 'F')) return { error: 'driverPlace' };
+  const part: Part = { kind: 'l293d', id, block: h.block, col: h.col };
+  return fits(occupiedHoles(part), taken) ? { part } : { error: 'driverPlace' };
+}
+
+export function gateAt(hole: string, taken: Taken, id: string, motor: string, slots: number): Placement {
+  if (!motor) return { error: 'gateMotor' };
+  if (!fits([hole], taken)) return { error: 'gatePlace' };
+  // Prefer the usual three in a row. A blocked hole or board edge can
+  // move either flexible lead to another free terminal on a distinct strip.
+  const start = holePos(hole)!;
+  const strips = new Set([stripOf(hole)]);
+  const free = allHoles().filter(h => terminalAt(h) && !taken.has(h));
+  const nearest = (offset: number) => {
+    let best: string | undefined, distance = Infinity;
+    for (const h of free) {
+      if (strips.has(stripOf(h))) continue;
+      const { x, y } = holePos(h)!;
+      const d = (x - start.x - offset * P) ** 2 + (y - start.y) ** 2;
+      if (d < distance) { best = h; distance = d; }
+    }
+    if (best) strips.add(stripOf(best));
+    return best;
+  };
+  const vcc = nearest(1), signal = nearest(2);
+  if (!vcc || !signal) return { error: 'gatePlace' };
+  return { part: { kind: 'photogate', id, gnd: hole, vcc, signal, motor, slots } };
 }
 
 /** LCD header: 16 pins in one row from the clicked hole. */
 export function lcdAt(hole: string, taken: Taken, id: string): Placement {
-  const m = TERMINAL.exec(hole);
-  const col = m ? Number(m[3]) : 0;
-  if (!m || col + 15 > 60 || !fits(Array.from({ length: 16 }, (_, i) => `${m[1]}${m[2]}${col + i}`), taken)) return { error: 'lcdPlace' };
-  return { part: { kind: 'lcd', id, block: Number(m[1]), row: m[2], col } };
+  const h = terminalAt(hole);
+  if (!h) return { error: 'lcdPlace' };
+  const part: Part = { kind: 'lcd', id, block: h.block, row: h.row, col: h.col };
+  return fits(occupiedHoles(part), taken) ? { part } : { error: 'lcdPlace' };
 }
 
 /** 10-pin header across the centre gap, pins 1/2 in the clicked column of row E. */
-export function jtagHeaderAt(hole: string, taken: Taken): Placement {
-  const m = /^([1-4])E(\d+)$/.exec(hole);
-  const col = m ? Number(m[2]) : 0;
-  if (!m || col > 56) return { error: 'jtagPlace' };
-  const part: Part = { kind: 'jtag', id: 'JTAG', block: Number(m[1]), col };
+export function jtagHeaderAt(hole: string, taken: Taken, parts: Part[] = []): Placement {
+  const h = terminalAt(hole);
+  if (h?.row !== 'E') return { error: 'jtagPlace' };
+  const part: Part = { kind: 'jtag', id: uniqueId(parts, 'JTAG'), block: h.block, col: h.col };
   return fits(Object.values(partLegs(part)), taken) ? { part } : { error: 'jtagPlace' };
 }
 
 /**
- * The adapter's 8-pin plug: clicked hole = position 1 (GND). The RST lead starts in a free hole of the chip's
- * RESET strip (or two columns left of the plug when there is no chip).
+ * The adapter's 8-pin plug: clicked hole = position 1 (GND). Choose the RESET
+ * strip first, then a wired extension. Without a chip, park RST beside the plug.
  */
 export function jtagPlugAt(hole: string, taken: Taken, parts: Part[]): Placement {
-  const m = TERMINAL.exec(hole);
-  const col = m ? Number(m[3]) : 0;
-  if (!m || col + 7 > 60) return { error: 'jtagPlugPlace' };
-  const plug: Part = { kind: 'jtag', id: 'JTAG', block: Number(m[1]), row: m[2], col };
-  const body = [...Object.values(partLegs(plug)).filter(Boolean), ...coveredHoles(plug)];
+  const h = terminalAt(hole);
+  if (!h) return { error: 'jtagPlugPlace' };
+  const { block, row, col } = h;
+  const plug: Part = { kind: 'jtag', id: uniqueId(parts, 'JTAG'), block, row, col };
+  const contacts = Object.values(partLegs(plug)).filter(Boolean);
+  const body = [...contacts, ...coveredHoles(plug)];
   if (!fits(body, taken)) return { error: 'jtagPlugPlace' };
   const mcu = parts.find((p) => p.kind === 'mcu');
-  const resetHole = mcu ? dipHole(mcu.block, mcu.col, 40, 9, mcu.rotated, mcu.bridge) : null;
-  const strip = resetHole ? (stripHoles.get(stripOf(resetHole)!) ?? []) : [];
-  const fallback = [`${m[1]}${m[2]}${col - 2}`, `${m[1]}${m[2]}${col + 9}`].filter((h) => isHole(h));
-  const rst = [...strip, ...fallback].find((h) => !taken.has(h) && !body.includes(h));
-  return rst ? { part: { ...plug, rst } } : { error: 'jtagPlugPlace' };
+  let candidates: string[];
+  if (mcu) {
+    const circuit = new Circuit(parts);
+    const reset = circuit.mcuPin.get('RESET')!;
+    // The two plastic spacers cover holes but make no electrical contact.
+    if (contacts.some(pin => circuit.net(pin) === reset)) return { error: 'jtagResetConflict' };
+    const resetHole = dipHole(mcu.block, mcu.col, 40, 9, mcu.rotated, mcu.bridge);
+    const strips = new Set([stripOf(resetHole)!]);
+    for (const [hole, net] of circuit.netOfHole) if (net === reset) strips.add(stripOf(hole)!);
+    candidates = [...strips].flatMap(id => stripHoles.get(id)!);
+  } else {
+    candidates = [terminalHole(block, row, col - 2), terminalHole(block, row, col + 9)].filter(isHole);
+  }
+  const free = candidates.filter(pin => !taken.has(pin) && !body.includes(pin));
+  if (mcu && !free.length) return { error: 'jtagResetFull' };
+  for (const rst of free) {
+    const part = { ...plug, rst };
+    if (!validateParts([...parts, part]).length) return { part };
+  }
+  return { error: 'jtagPlugPlace' };
 }
 
 /** The power board always sits at the top left; the lab board also covers block 1 columns 1–11. */
-export function powerBoard(large: boolean, taken: Taken): Placement {
-  const part: Part = { kind: 'power', id: 'PWR', railPair: 0, ...(large ? { large: true } : {}) };
+export function powerBoard(large: boolean, taken: Taken, parts: Part[] = []): Placement {
+  const part: Part = { kind: 'power', id: uniqueId(parts, 'PWR'), railPair: 0, ...(large ? { large: true } : {}) };
   return fits([...occupiedHoles(part), ...coveredHoles(part)], taken) ? { part } : { error: large ? 'powerLargePlace' : 'occupied' };
 }
 
 /** The part moved so that `ref` lands on `target` (or one leg re-plugged); null if impossible. */
 export function movedPart(p: Part, ref: string, target: string, leg: string | null): Part | null {
-  if (leg) return { ...p, [leg]: target } as Part;
+  if (leg) return isHole(target) ? { ...p, [leg]: target } as Part : null;
   const a = holeLine(ref);
   const b = holeLine(target);
   if (!a || !b) return null;
   const dLine = b.line - a.line;
   const dCol = b.col - a.col;
-  const m = TERMINAL.exec(target);
+  const h = terminalAt(target);
   switch (p.kind) {
     case 'power':
       return null;
     case 'mcu': {
       // The handle is the bottom pin row: row F keeps the chip across a centre gap, row A across a rail pair.
-      if (!m) return null;
+      if (!h) return null;
       const { bridge: _bridge, ...rest } = p;
-      if (m[2] === 'F') return { ...rest, block: Number(m[1]), col: Number(m[3]) };
-      if (m[2] === 'A' && Number(m[1]) > 1) return { ...rest, block: Number(m[1]) - 1, col: Number(m[3]), bridge: true };
+      if (h.row === 'F') return { ...rest, block: h.block, col: h.col };
+      if (h.row === 'A' && h.block > 1) return { ...rest, block: h.block - 1, col: h.col, bridge: true };
       return null;
     }
     case 'jtag': {
       if (p.row) {
         // The plug moves by whole rows/columns; its RST lead moves along.
         const rst = p.rst ? shiftHole(p.rst, dLine, dCol) : null;
-        if (!m || !rst) return null;
-        return { ...p, block: Number(m[1]), row: m[2], col: Number(m[3]), rst };
+        if (!h || !rst) return null;
+        return { ...p, block: h.block, row: h.row, col: h.col, rst };
       }
       // Must keep straddling the gap: the reference row E has to stay row E.
-      if (!m || m[2] !== 'E') return null;
-      return { ...p, block: Number(m[1]), col: Number(m[3]) };
+      if (h?.row !== 'E') return null;
+      return { ...p, block: h.block, col: h.col };
     }
+    case 'l293d':
+      return h?.row === 'F' ? { ...p, block: h.block, col: h.col } : null;
     case 'lcd':
-      return m ? { ...p, block: Number(m[1]), row: m[2], col: Number(m[3]) } : null;
+      return h ? { ...p, block: h.block, row: h.row, col: h.col } : null;
     default: {
       const next: Record<string, string> = {};
       for (const [k, h] of Object.entries(partLegs(p))) {

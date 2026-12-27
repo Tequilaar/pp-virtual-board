@@ -12,32 +12,42 @@ export const BLOCKS = 4;
 export const RAIL_PAIRS = BLOCKS + 1;
 export const ROWS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'] as const;
 export type Row = (typeof ROWS)[number];
+export const isRow = (value: unknown): value is Row => typeof value === 'string' && (ROWS as readonly string[]).includes(value);
 
 export const terminalHole = (block: number, row: Row, col: number) => `${block}${row}${col}`;
 export const railHole = (pair: number, sign: '+' | '-', col: number) => `R${pair}${sign}${col}`;
 
-const TERMINAL_RE = /^([1-4])([A-J])([1-9]\d?)$/;
-const RAIL_RE = /^R([0-4])([+-])([1-9]\d?)$/;
+type Hole = Readonly<
+  | { kind: 'terminal'; block: number; row: Row; col: number }
+  | { kind: 'rail'; pair: number; sign: '+' | '-'; col: number }
+>;
 
-/** The id of the metal strip a hole belongs to, or null if the hole does not exist. */
-export function stripOf(hole: string): string | null {
-  const t = TERMINAL_RE.exec(hole);
-  if (t) {
-    const col = Number(t[3]);
-    if (col > COLUMNS) return null;
-    const half = 'ABCDE'.includes(t[2]) ? 'top' : 'bottom';
-    return `strip:${t[1]}:${col}:${half}`;
+// The board has a fixed set of 3,000 holes. Index the canonical ids once in
+// drawing order. An invalid id must never silently select a different hole.
+const holes = new Map<string, Hole>();
+for (let pair = 0; pair < RAIL_PAIRS; pair++) {
+  for (const sign of ['-', '+'] as const) for (let col = 1; col <= COLUMNS; col++) {
+    holes.set(railHole(pair, sign, col), Object.freeze({ kind: 'rail', pair, sign, col }));
   }
-  const r = RAIL_RE.exec(hole);
-  if (r) {
-    if (Number(r[3]) > COLUMNS) return null;
-    // Rails run the full length.
-    return `rail:${r[1]}:${r[2]}`;
+}
+for (let block = 1; block <= BLOCKS; block++) {
+  for (const row of ROWS) for (let col = 1; col <= COLUMNS; col++) {
+    holes.set(terminalHole(block, row, col), Object.freeze({ kind: 'terminal', block, row, col }));
   }
-  return null;
 }
 
-export const isHole = (hole: string) => stripOf(hole) !== null;
+export const allHoles = () => [...holes.keys()];
+export const parseHole = (id: string): Hole | null => holes.get(id) ?? null;
+export const isHole = (id: string) => holes.has(id);
+
+/** The id of the metal strip a hole belongs to, or null if the hole does not exist. */
+export function stripOf(id: string): string | null {
+  const hole = parseHole(id);
+  if (!hole) return null;
+  if (hole.kind === 'rail') return `rail:${hole.pair}:${hole.sign}`;
+  const half = ROWS.indexOf(hole.row) < ROWS.length / 2 ? 'top' : 'bottom';
+  return `strip:${hole.block}:${hole.col}:${half}`;
+}
 
 /**
  * Hole of DIP pin `n` (1-based), pin 1 at `col`.

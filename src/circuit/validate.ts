@@ -2,15 +2,18 @@
  * Checks that a list of parts describes something that could exist on the real board. Used when importing a
  * wiring file and when placing parts in the UI. Returns problems as codes + values so the UI can word them.
  */
-import { ROWS, dipHole, isHole, stripOf } from './breadboard';
+import { ROWS, dipHole, isHole, isRow, stripOf } from './breadboard';
+import { BOARD_HZ, BOARD_MHZ } from '../clock';
 import { JTAG_PLUG_GAPS, LARGE_POWER_COLS, type Part, partLegs } from './parts';
 
 export interface Problem {
   code:
     | 'unknown-kind'
+    | 'unknown-field'
     | 'bad-id'
     | 'duplicate-id'
     | 'bad-number'
+    | 'crystal-frequency'
     | 'bad-color'
     | 'bad-hole'
     | 'hole-used-twice'
@@ -20,10 +23,27 @@ export interface Problem {
   detail?: string;
 }
 
-const KINDS = new Set(['wire', 'resistor', 'led', 'button', 'capacitor', 'crystal', 'encoder', 'servo', 'lcd', 'jtag', 'power', 'mcu']);
+// A new field can change which holes a part occupies. Never silently simulate it using an older footprint.
+const FIELDS: { [K in Part['kind']]: readonly string[] } = {
+  wire: ['a', 'b', 'color'],
+  resistor: ['a', 'b', 'ohms'],
+  led: ['anode', 'cathode', 'color'],
+  button: ['a', 'b'],
+  capacitor: ['a', 'b', 'farads'],
+  crystal: ['a', 'b', 'hz'],
+  encoder: ['a', 'c', 'b', 'sw1', 'sw2'],
+  servo: ['gnd', 'vcc', 'signal'],
+  motor: ['a', 'b'],
+  l293d: ['block', 'col'],
+  photogate: ['gnd', 'vcc', 'signal', 'motor', 'slots'],
+  lcd: ['block', 'row', 'col'],
+  jtag: ['block', 'col', 'row', 'rst'],
+  power: ['railPair', 'large'],
+  mcu: ['block', 'col', 'rotated', 'bridge'],
+};
 const COLORS = new Set(['red', 'green', 'yellow', 'white']);
 /** Parts whose pins must sit in different strips, or they would be shorted inside the breadboard. */
-const DISTINCT_STRIPS = new Set(['encoder', 'servo', 'lcd', 'jtag', 'mcu']);
+const DISTINCT_STRIPS = new Set(['encoder', 'servo', 'photogate', 'l293d', 'lcd', 'jtag', 'mcu']);
 
 /** Every hole a part's pins occupy (including the chip's 40 pins and the power board's two). */
 export function occupiedHoles(p: Part): string[] {
@@ -55,7 +75,6 @@ export function coveredHoles(p: Part): string[] {
   return out;
 }
 
-const positive = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x > 0;
 /** A number in [lo, hi]: keeps the solver away from values no real part has (0 Ω, 1 F …). */
 const within = (lo: number, hi: number) => (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
@@ -65,6 +84,7 @@ const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
  */
 export const validId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= 64 && !/[:\u0000-\u001f\u007f]/.test(x);
 const int = (x: unknown) => typeof x === 'number' && Number.isInteger(x);
+const describeValue = (x: unknown) => (typeof x === 'object' ? '?' : String(x));
 
 export function validateParts(parts: unknown[]): Problem[] {
   const problems: Problem[] = [];
@@ -78,9 +98,12 @@ export function validateParts(parts: unknown[]): Problem[] {
       problems.push({ code: 'bad-id', part: id, detail: typeof p?.id === 'string' ? p.id.slice(0, 40) : '' });
       continue;
     }
-    if (!KINDS.has(p.kind)) {
-      problems.push({ code: 'unknown-kind', part: id, detail: String(p.kind) });
+    if (typeof p.kind !== 'string' || !Object.hasOwn(FIELDS, p.kind)) {
+      problems.push({ code: 'unknown-kind', part: id, detail: describeValue(p.kind) });
       continue;
+    }
+    for (const key of Object.keys(p)) {
+      if (key !== 'kind' && key !== 'id' && !FIELDS[p.kind].includes(key)) problems.push({ code: 'unknown-field', part: id, detail: key });
     }
     if (ids.has(id)) problems.push({ code: 'duplicate-id', part: id });
     ids.add(id);
@@ -91,13 +114,25 @@ export function validateParts(parts: unknown[]): Problem[] {
     };
     if (p.kind === 'resistor') num('ohms', within(0.01, 1e9));
     if (p.kind === 'capacitor') num('farads', within(1e-15, 1));
-    if (p.kind === 'crystal') num('hz', positive);
-    if (p.kind === 'led' && !COLORS.has(p.color)) problems.push({ code: 'bad-color', part: id, detail: String(p.color) });
-    if (p.kind === 'mcu' || p.kind === 'jtag' || p.kind === 'lcd') {
+    if (p.kind === 'crystal' && p.hz !== BOARD_HZ) {
+      problems.push({ code: 'crystal-frequency', part: id, detail: String(BOARD_MHZ) });
+    }
+    if (p.kind === 'led' && !COLORS.has(p.color)) problems.push({ code: 'bad-color', part: id, detail: describeValue(p.color) });
+    if (p.kind === 'photogate') {
+      num('slots', (v) => int(v) && within(1, 60)(v));
+      // Removing a motor leaves a valid, disconnected sensor. Never bind to another motor implicitly.
+      if (!validId(p.motor) || p.motor === id) problems.push({ code: 'bad-id', part: id, detail: 'motor' });
+    }
+    if (p.kind === 'mcu' || p.kind === 'jtag' || p.kind === 'lcd' || p.kind === 'l293d') {
       num('block', int);
       num('col', int);
     }
-    if (p.kind === 'jtag' && p.row !== undefined && (typeof p.row !== 'string' || !/^[A-J]$/.test(p.row))) problems.push({ code: 'bad-hole', part: id, detail: String(p.row) });
+    if (p.kind === 'lcd' || (p.kind === 'jtag' && (p.row !== undefined || p.rst !== undefined))) {
+      if (!isRow(p.row)) {
+        problems.push({ code: 'bad-hole', part: id, detail: 'row' });
+        continue;
+      }
+    }
     const flag = (field: string) => num(field, (x) => x === undefined || typeof x === 'boolean');
     if (p.kind === 'power') flag('large');
     if (p.kind === 'mcu') (flag('rotated'), flag('bridge'));
@@ -118,7 +153,7 @@ export function validateParts(parts: unknown[]): Problem[] {
     }
     const bad = legs.filter((h) => typeof h !== 'string' || !isHole(h));
     if (bad.length || !legs.length) {
-      problems.push({ code: 'bad-hole', part: id, detail: bad.length ? String(bad[0]) : '' });
+      problems.push({ code: 'bad-hole', part: id, detail: bad.length ? describeValue(bad[0]) : '' });
       continue;
     }
     for (const h of [...legs, ...coveredHoles(p)]) {

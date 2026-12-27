@@ -29,6 +29,38 @@ export function basicSetup(): Part[] {
 }
 
 
+/** All remaining holes on RESET occupied, with or without a jumper to a spare strip. */
+export function busyReset(extend: boolean): Part[] {
+  const parts = basicSetup();
+  for (const [i, row] of [...'GHIJ'].entries()) {
+    const legs = { id: 'lead' + row, a: '1' + row + '24', b: '3A' + (11 + i) };
+    parts.push(extend && i === 0 ? { ...legs, kind: 'wire' } : { ...legs, kind: 'resistor', ohms: 10000 });
+  }
+  return parts;
+}
+
+/** OC1A and OC1B each drive an independent 1 kΩ / 100 nF low-pass filter. */
+export function pwmFilters(): Part[] {
+  return [
+    ...basicSetup(),
+    { kind: 'resistor', id: 'RA', a: '1J34', b: '3A8', ohms: 1000 },
+    { kind: 'capacitor', id: 'CA', a: '3B8', b: 'R1-51', farads: 100e-9 },
+    { kind: 'resistor', id: 'RB', a: '1J33', b: '3A9', ohms: 1000 },
+    { kind: 'capacitor', id: 'CB', a: '3B9', b: 'R1-52', farads: 100e-9 },
+  ];
+}
+
+/** OC1A to a low-pass filter. The fast version also drives ICP3. */
+export function pulseFilter(slow = false): Part[] {
+  const parts: Part[] = [
+    ...basicSetup(),
+    { kind: 'resistor', id: 'RA', a: '1J34', b: '3A8', ohms: slow ? 1000 : 220 },
+    { kind: 'capacitor', id: 'CA', a: '3B8', b: 'R1-51', farads: slow ? 1e-6 : 100e-9 },
+  ];
+  if (!slow) parts.push({ kind: 'wire', id: 'toICP3', a: '3C8', b: '1I21' });
+  return parts;
+}
+
 /** Push button on PD3: button between point a and GND, R1 10k a→Vcc; optionally R2 10k a→PD3 and 100 nF PD3→GND. */
 export function buttonCircuit(debounce: boolean): Part[] {
   const parts: Part[] = [

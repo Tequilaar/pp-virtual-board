@@ -47,6 +47,7 @@ describe('basic setup', () => {
     const b = mk(parts, fw('led_pd0'));
     b.run(MS);
     expect(b.warnings.has('burnt:led1')).toBe(true);
+    expect(b.warningParams.get('overload:PD0')?.mA).toBe('53');
     expect(b.ledCurrent('led1')).toBe(0); // destroyed LEDs stay dark
   });
 

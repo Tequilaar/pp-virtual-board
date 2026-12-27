@@ -3,12 +3,16 @@
  * quota): reads then return null and writes report false, so the page works without storage.
  */
 export const storage = {
-  get(key: string): string | null {
+  /** Distinguish an unavailable store from a missing key when deciding whether it is safe to write. */
+  read(key: string): string | null | undefined {
     try {
       return localStorage.getItem(key);
     } catch {
-      return null;
+      return undefined;
     }
+  },
+  get(key: string): string | null {
+    return storage.read(key) ?? null;
   },
   set(key: string, value: string): boolean {
     try {
@@ -18,11 +22,12 @@ export const storage = {
       return false;
     }
   },
-  remove(key: string) {
+  remove(key: string): boolean {
     try {
       localStorage.removeItem(key);
+      return true;
     } catch {
-      /* nothing to do */
+      return false;
     }
   },
 };

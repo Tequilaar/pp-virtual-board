@@ -6,8 +6,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { BLOCKS, COLUMNS, RAIL_PAIRS, dipHole, dipRows } from '../circuit/breadboard';
-import { JTAG_PLUG_PINS, LARGE_POWER_COLS, type Part } from '../circuit/parts';
-import { HEIGHT, P, WIDTH, allHoles, blockBounds, colX, holePos, railBounds, railY, rowY } from './layout';
+import { JTAG_PLUG_PINS, L293D_PINS, LARGE_POWER_COLS, type Part } from '../circuit/parts';
+import { HEIGHT, P, WIDTH, allHoles, blockBounds, colX, gateLayout, holePos, railBounds, railY, rowY } from './layout';
 import { type LcdViewData, lcdKey, paintLcdCanvas } from './render';
 
 const S = 0.1; // SVG units → world units
@@ -35,12 +35,40 @@ function box(w: number, h: number, d: number, m: THREE.Material, x: number, y: n
   return mesh;
 }
 
+/** Pin legends share the same order as the electrical DIP and the top view. */
+function driverLegend(depth: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 576;
+  canvas.height = 144;
+  const ctx = canvas.getContext('2d')!;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e6eced';
+  ctx.font = 'bold 34px monospace';
+  ctx.fillText('L293D', 288, 84);
+  ctx.font = 'bold 21px monospace';
+  L293D_PINS.forEach((name, i) => ctx.fillText(name, ((i < 8 ? i : 15 - i) + 0.5) * 72, i < 8 ? 131 : 29));
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const text = new THREE.Mesh(new THREE.PlaneGeometry(8 * P * S, depth), new THREE.MeshBasicMaterial({ map, transparent: true }));
+  text.rotation.x = -Math.PI / 2;
+  return text;
+}
+
 /** A leg from a hole straight up to height `h`. */
 function leg(id: string, h: number) {
   const p = hole3(id);
   const m = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, h, 6), METAL);
   m.position.set(p.x, h / 2, p.z);
   return m;
+}
+
+/** Each cable arches from its own board hole to the matching module pad. */
+export function gateCable({ hole, pad, color }: ReturnType<typeof gateLayout>['leads'][number]) {
+  const start = hole3(hole, 0.25);
+  const end = new THREE.Vector3(toX(pad.x), 0.65, toZ(pad.y));
+  const lift = Math.min(4, 0.75 + start.distanceTo(end) * 0.16);
+  const path = new THREE.CubicBezierCurve3(start, start.clone().setY(lift), end.clone().setY(lift), end);
+  return new THREE.Mesh(new THREE.TubeGeometry(path, 20, 0.1, 6), mat(new THREE.Color(color).getHex()));
 }
 
 /** A body between two holes, with legs, lying at height `h`. */
@@ -61,11 +89,20 @@ function lyingBody(a: string, b: string, h: number, body: THREE.Mesh) {
 
 interface Live {
   leds: Map<string, THREE.MeshLambertMaterial>;
+  rotors: Map<string, THREE.Object3D>;
+  gates: Map<string, THREE.MeshLambertMaterial>;
   servoArms: Map<string, THREE.Object3D>;
   knobs: Map<string, THREE.Object3D>;
   buttons: Map<string, THREE.Object3D>;
   lcds: Map<string, { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; key: string }>;
   power: { led2: THREE.MeshLambertMaterial; knob: THREE.Object3D } | null;
+}
+
+function emptyLive(): Live {
+  return {
+    leds: new Map(), rotors: new Map(), gates: new Map(), servoArms: new Map(),
+    knobs: new Map(), buttons: new Map(), lcds: new Map(), power: null,
+  };
 }
 
 export class View3D {
@@ -74,7 +111,7 @@ export class View3D {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private partsGroup = new THREE.Group();
-  private live: Live = { leds: new Map(), servoArms: new Map(), knobs: new Map(), buttons: new Map(), lcds: new Map(), power: null };
+  private live = emptyLive();
   private resizeObserver: ResizeObserver;
 
   /** Only draw when the camera moved or something visible changed. */
@@ -91,23 +128,29 @@ export class View3D {
     this.stats.renderer = rendererName();
     // Keeping the drawing buffer costs a copy per frame; only automated test browsers need it (canvas screenshots).
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.software, preserveDrawingBuffer: navigator.webdriver === true });
-    this.renderer.setPixelRatio(this.software ? 1 : Math.min(2, window.devicePixelRatio));
-    container.append(this.renderer.domElement);
-    this.camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);
-    this.camera.position.set(0, 95, 85);
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = !this.software;
-    this.controls.addEventListener('change', () => (this.dirty = true));
-    this.controls.maxPolarAngle = Math.PI * 0.95;
-    this.scene.background = new THREE.Color(0xe9e6df);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.6));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-    sun.position.set(40, 90, 50);
-    this.scene.add(sun);
-    this.scene.add(this.buildBoard(), this.partsGroup);
-    this.resizeObserver = new ResizeObserver(() => this.resize());
-    this.resizeObserver.observe(container);
-    this.resize();
+    try {
+      this.renderer.setPixelRatio(this.software ? 1 : Math.min(2, window.devicePixelRatio));
+      this.camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);
+      this.camera.position.set(0, 95, 85);
+      this.controls = new OrbitControls(this.camera);
+      this.controls.connect(this.renderer.domElement);
+      this.controls.enableDamping = !this.software;
+      this.controls.addEventListener('change', () => (this.dirty = true));
+      this.controls.maxPolarAngle = Math.PI * 0.95;
+      this.scene.background = new THREE.Color(0xe9e6df);
+      this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.6));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+      sun.position.set(40, 90, 50);
+      this.scene.add(sun);
+      this.scene.add(this.buildBoard(), this.partsGroup);
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(container);
+      this.resize();
+      container.append(this.renderer.domElement);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
 
   private resize() {
@@ -161,7 +204,7 @@ export class View3D {
   private rebuild(parts: Part[]) {
     for (const child of [...this.partsGroup.children]) disposeTree(child);
     this.partsGroup.clear();
-    this.live = { leds: new Map(), servoArms: new Map(), knobs: new Map(), buttons: new Map(), lcds: new Map(), power: null };
+    this.live = emptyLive();
     for (const p of parts) this.partsGroup.add(this.buildPart(p));
     if (!this.framed && parts.length) {
       this.framed = true;
@@ -232,19 +275,54 @@ export class View3D {
         this.live.buttons.set(p.id, cap);
         break;
       }
+      case 'motor': {
+        const centre = hole3(p.a).lerp(hole3(p.b), 0.5);
+        const can = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 2.4, 24), METAL);
+        can.position.copy(centre).setY(1.7);
+        const rotor = new THREE.Group();
+        rotor.position.copy(centre).setY(3.1);
+        rotor.add(new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 0.3, 24), mat(0x24384b)));
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.6, 12), mat(0xd3a768));
+        rotor.add(hub, box(0.27, 0.04, 0.56, mat(0xffcb57), 0, 0.17, -0.72));
+        g.add(lyingBody(p.a, p.b, 0.55, new THREE.Mesh(new THREE.SphereGeometry(0.2), METAL)), can, rotor);
+        this.live.rotors.set(p.id, rotor);
+        break;
+      }
+      case 'photogate': {
+        const { x, y, leads } = gateLayout(p);
+        const mid = new THREE.Vector3(toX(x), 0, toZ(y));
+        for (const lead of leads) {
+          g.add(leg(lead.hole, 0.25), gateCable(lead),
+            box(0.36, 0.14, 0.36, mat(0xedcf82), toX(lead.pad.x), 0.65, toZ(lead.pad.y)));
+        }
+        g.add(box(4.8, 0.22, 1.7, mat(0x1b625b), mid.x, 0.48, mid.z - 0.05));
+        const fork = mat(0x212631);
+        for (const dx of [-0.62, 0.62]) g.add(box(0.55, 1.1, 0.85, fork, mid.x + dx, 1.12, mid.z - 0.32));
+        const light = mat(0x17362f, { emissive: 0x6aff9a });
+        g.add(box(0.4, 0.12, 0.36, light, mid.x, 0.65, mid.z - 0.32));
+        this.live.gates.set(p.id, light);
+        break;
+      }
+      case 'l293d':
       case 'mcu': {
-        const first = holePos(dipHole(p.block, p.col, 40, 1, p.rotated, p.bridge))!;
+        const pins = p.kind === 'mcu' ? 40 : 16;
+        const rotated = p.kind === 'mcu' && p.rotated;
+        const bridge = p.kind === 'mcu' && p.bridge;
         const x0 = colX(p.col);
-        const x1 = colX(p.col + 19);
-        const [[tb, tr], [bb, br]] = dipRows(p.block, p.bridge);
+        const x1 = colX(p.col + pins / 2 - 1);
+        const [[tb, tr], [bb, br]] = dipRows(p.block, bridge);
         const zE = rowY(tb, tr);
         const zF = rowY(bb, br);
         g.add(box((x1 - x0 + P * 1.1) * S, 1.0, (zF - zE + P * 0.3) * S, mat(0x2a2a2c, { roughness: 0.5 }), toX((x0 + x1) / 2), 1.0, toZ((zE + zF) / 2)));
-        for (let n = 1; n <= 40; n++) g.add(leg(dipHole(p.block, p.col, 40, n, p.rotated, p.bridge), 0.8));
+        for (let n = 1; n <= pins; n++) g.add(leg(dipHole(p.block, p.col, pins, n, rotated, bridge), 0.8));
         const notch = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.05, 12), mat(0x4a4a4d));
-        notch.position.set(toX(p.rotated ? x1 + P * 0.4 : x0 - P * 0.4), 1.52, toZ((zE + zF) / 2));
+        notch.position.set(toX(rotated ? x1 + P * 0.4 : x0 - P * 0.4), 1.52, toZ((zE + zF) / 2));
         g.add(notch);
-        void first;
+        if (p.kind === 'l293d') {
+          const label = driverLegend((zF - zE + P * 0.3) * S);
+          label.position.set(toX((x0 + x1) / 2), 1.51, toZ((zE + zF) / 2));
+          g.add(label);
+        }
         break;
       }
       case 'encoder': {
@@ -370,6 +448,8 @@ export class View3D {
   update(state: {
     led: (id: string) => number;
     servoAngle: (id: string) => number | undefined;
+    motorTurns: (id: string) => number;
+    gateLow: (id: string) => boolean;
     encoderDetents: (id: string) => number;
     pressed: (id: string) => boolean;
     lcd: (id: string) => LcdViewData | null;
@@ -384,6 +464,8 @@ export class View3D {
     // Signature of everything visible; skip the frame when it and the camera are unchanged.
     let sig = '';
     for (const id of this.live.leds.keys()) sig += Math.round(Math.min(1, state.led(id) / 0.01) * 50) + ',';
+    for (const id of this.live.rotors.keys()) sig += Math.round(state.motorTurns(id) * 360) + ',';
+    for (const id of this.live.gates.keys()) sig += state.gateLow(id) ? 'L' : 'H';
     for (const id of this.live.servoArms.keys()) sig += Math.round(state.servoAngle(id) ?? -1) + ',';
     for (const id of this.live.knobs.keys()) sig += state.encoderDetents(id) + (state.pressed(`${id}:SW`) ? 'p' : '') + ',';
     for (const id of this.live.buttons.keys()) sig += state.pressed(id) ? 'P' : 'r';
@@ -400,6 +482,8 @@ export class View3D {
     if (now - this.lastRenderAt < this.stats.throttleMs) return;
     this.dirty = false;
     for (const [id, m] of this.live.leds) m.emissiveIntensity = Math.min(1, state.led(id) / 0.01) * 2.5;
+    for (const [id, rotor] of this.live.rotors) rotor.rotation.y = -state.motorTurns(id) * 2 * Math.PI;
+    for (const [id, lamp] of this.live.gates) lamp.emissiveIntensity = state.gateLow(id) ? 1.7 : 0;
     for (const [id, arm] of this.live.servoArms) {
       const a = state.servoAngle(id);
       if (a !== undefined) arm.rotation.y = -(a * Math.PI) / 180; // 0° left, 90° away from the plug, 180° right
@@ -447,11 +531,12 @@ export class View3D {
   }
 
   dispose() {
-    for (const child of [...this.partsGroup.children]) disposeTree(child);
-    this.resizeObserver.disconnect();
-    this.controls.dispose();
-    this.renderer.dispose();
+    // Construction can fail partway through binding the controls or observer.
+    this.resizeObserver?.disconnect();
+    this.controls?.dispose();
     this.renderer.domElement.remove();
+    disposeTree(this.scene);
+    this.renderer.dispose();
   }
 }
 
@@ -463,6 +548,7 @@ function disposeTree(root: THREE.Object3D) {
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
+    if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
     mesh.geometry?.dispose();
     for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
       if (!m || SHARED.has(m)) continue;

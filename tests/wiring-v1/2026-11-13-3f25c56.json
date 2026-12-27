@@ -1,0 +1,32 @@
+{
+ "format": "pp-virtual-board/wiring",
+ "version": 1,
+ "savedAt": "2026-11-13T18:47:53.000Z",
+ "parts": [
+  {
+   "kind": "power",
+   "id": "PWR",
+   "railPair": 0
+  },
+  {
+   "kind": "mcu",
+   "id": "U1",
+   "block": 1,
+   "col": 15,
+   "bridge": true
+  },
+  {
+   "kind": "jtag",
+   "id": "JTAG",
+   "block": 3,
+   "col": 40
+  },
+  {
+   "kind": "wire",
+   "id": "w1",
+   "a": "R0+3",
+   "b": "R1+3",
+   "color": "#2f7de1"
+  }
+ ]
+}

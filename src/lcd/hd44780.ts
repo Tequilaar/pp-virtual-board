@@ -1,7 +1,7 @@
 /**
  * HD44780 display controller, as on the EA W162B-N3LW (2 × 16 characters).
- * Written from the HD44780 instruction set and the EA datasheet (timing, execution times); time in CPU
- * cycles at 20 MHz so it shares the board's timeline.
+ * Written from the HD44780 instruction set and the EA datasheet (timing, execution times).
+ * Time is measured in board oscillator ticks at 20 MHz.
  *
  * Interface behaviour that matters for student code:
  * - Writes are latched on the falling edge of E; reads drive D7..D0 (or D7..D4) while E is high, after the
@@ -15,11 +15,9 @@
  * - Timing rules from the datasheet are checked and reported, not enforced (typical parts are faster).
  */
 
-const CYCLES_PER_NS = 0.02; // 20 MHz
-const ns = (x: number) => Math.ceil(x * CYCLES_PER_NS);
-const us = (x: number) => Math.round(x * 20);
+import { cyclesFromNs as ns, cyclesFromUs as us, cyclesFromMs as ms } from '../clock';
 
-/** Datasheet timing (EA W162B / HD44780 at 5 V) in CPU cycles. */
+/** Datasheet timing (EA W162B / HD44780 at 5 V) in oscillator ticks. */
 export const LCD_TIMING = {
   enableCycle: ns(1000), // tcycE min
   enableHigh: ns(450), // PWEH min
@@ -31,6 +29,7 @@ export const LCD_TIMING = {
   other: us(40), // all other instructions and data: 40 µs
   powerOnBusy: us(10_000), // busy for 10 ms after VDD reaches 4.5 V
   minOffTime: us(1000), // power off ≥ 1 ms for a reliable power-on reset
+  blinkPhase: ms(409.6),
 };
 
 export type LcdViolation =

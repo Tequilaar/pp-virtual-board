@@ -28,8 +28,12 @@
     </div>
     <div id="draft-bar" role="status" hidden>
       <span id="draft-text"></span>
+      <button id="draft-retry-program" class="primary" data-t="draftRetryProgram"></button>
       <button id="draft-restore" class="primary" data-t="draftRestore"></button>
+      <button id="draft-download" data-t="draftDownload"></button>
       <button id="draft-discard" data-t="draftDiscard"></button>
+      <button id="draft-review" class="primary" data-t="draftReview"></button>
+      <button id="draft-retry" class="primary" data-t="draftRetry"></button>
     </div>
   </header>
   <main>
@@ -69,6 +73,14 @@
         <option value="plug" data-t="jtagPlug"></option><option value="header" data-t="jtagHeader"></option>
       </select>
       <button data-tool="meter" data-t="meter"></button>
+      <h2 data-t="motion"></h2>
+      <button data-tool="l293d">L293D</button>
+      <button data-tool="motor" data-t="motor"></button>
+      <button data-tool="photogate" data-t="photogate"></button>
+      <div id="gate-config" hidden>
+        <label><span data-t="motor"></span><select id="gate-motor"></select></label>
+        <label><span data-t="slots"></span><input id="gate-slots" type="number" min="1" max="60" step="1" value="8" /></label>
+      </div>
     </aside>
     <section id="board-wrap"></section>
     <section id="view3d" hidden></section>
@@ -78,13 +90,20 @@
       <button id="replace-fuse" data-t="replaceFuse" hidden></button>
       <label class="check"><input id="bounce" type="checkbox" checked /> <span data-t="bounce"></span></label>
       <label class="check"><input id="jtag-required" type="checkbox" /> <span data-t="jtagRequired"></span></label>
+      <label class="check"><input id="draft-program" type="checkbox" checked /> <span data-t="draftProgram"></span></label>
+      <button id="draft-previous" data-t="draftPrevious" hidden></button>
+      <div id="draft-preference" class="bad" role="status" data-t="draftPreferenceFailed" hidden></div>
       <div id="servo-status"></div>
+      <div id="motor-status"></div>
       <div id="meter-status"></div>
       <h2 data-t="warnings"></h2>
       <ul id="warnings"></ul>
     </aside>
   </main>
-  <footer><span id="hint"></span><span id="hover"></span></footer>
+  <footer>
+    <span id="hint"></span><span id="hover"></span>
+    <span class="release"><span id="build-info"></span> · <a href="./LICENSES.txt" target="_blank" rel="noopener" data-t="licenses"></a></span>
+  </footer>
   <dialog id="intro" aria-labelledby="intro-title">
     <div class="intro-head">
       <h1 id="intro-title" data-t="introTitle"></h1>

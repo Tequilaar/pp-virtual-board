@@ -3,10 +3,14 @@
   "version": "1.0.0",
   "description": "Unofficial browser-based ATmega1284P virtual lab board",
   "scripts": {
+    "typecheck": "tsc -p .",
     "test": "vitest run",
     "dev": "vite --port 5174 --strictPort",
     "build": "vite build",
-    "test:e2e": "playwright test"
+    "preview": "vite preview --host localhost --port 4174 --strictPort --base /pp-virtual-board/",
+    "test:e2e": "playwright test",
+    "test:prod": "playwright test --config playwright.production.config.ts",
+    "check": "npm run typecheck && npm test && npm run build && npm run test:e2e -- --project=chrome --project=webkit --workers=2 && npm run test:prod -- --project=chrome --project=webkit --workers=2"
   },
   "keywords": [],
   "author": "",

@@ -1,5 +1,7 @@
 /** Screen geometry of the breadboard (SVG user units). Mirrors the hole ids in circuit/breadboard.ts. */
-import { BLOCKS, COLUMNS, RAIL_PAIRS, ROWS, type Row, railHole, terminalHole } from '../circuit/breadboard';
+import { BLOCKS, COLUMNS, RAIL_PAIRS, ROWS, type Row, parseHole } from '../circuit/breadboard';
+import type { Part } from '../circuit/parts';
+export { allHoles } from '../circuit/breadboard';
 
 export const P = 16; // hole pitch
 export const LEFT = 48;
@@ -32,23 +34,21 @@ export const rowY = (block: number, row: Row) => {
 export const blockBounds = (block: number) => ({ top: blockTop[block - 1] - P * 0.7, bottom: rowY(block, 'J') + P * 0.7 });
 export const railBounds = (pair: number) => ({ top: railTop[pair] - P * 0.6, bottom: railTop[pair] + P * 1.6 });
 
-const TERMINAL_RE = /^([1-4])([A-J])(\d+)$/;
-const RAIL_RE = /^R([0-4])([+-])(\d+)$/;
-
-export function holePos(hole: string): { x: number; y: number } | null {
-  const t = TERMINAL_RE.exec(hole);
-  if (t) return { x: colX(Number(t[3])), y: rowY(Number(t[1]), t[2] as Row) };
-  const r = RAIL_RE.exec(hole);
-  if (r) return { x: colX(Number(r[3])), y: railY(Number(r[1]), r[2] as '+' | '-') };
-  return null;
+export function holePos(id: string): { x: number; y: number } | null {
+  const hole = parseHole(id);
+  if (!hole) return null;
+  const y = hole.kind === 'terminal' ? rowY(hole.block, hole.row) : railY(hole.pair, hole.sign);
+  return { x: colX(hole.col), y };
 }
 
-/** Every hole on the board, in drawing order. */
-export function allHoles(): string[] {
-  const out: string[] = [];
-  for (let pair = 0; pair < RAIL_PAIRS; pair++) {
-    for (const sign of ['-', '+'] as const) for (let c = 1; c <= COLUMNS; c++) out.push(railHole(pair, sign, c));
-  }
-  for (let b = 1; b <= BLOCKS; b++) for (const row of ROWS) for (let c = 1; c <= COLUMNS; c++) out.push(terminalHole(b, row, c));
-  return out;
+/** Only the three cable ends occupy holes. The module follows the VCC lead.
+ * Both views and the drag preview use these same pads and endpoints. */
+export function gateLayout(p: Extract<Part, { kind: 'photogate' }>) {
+  const anchor = holePos(p.vcc)!;
+  const x = anchor.x, y = anchor.y - 14;
+  const leads = (['gnd', 'vcc', 'signal'] as const).map((key, i) => ({
+    key, label: ['−', '+', 'OUT'][i], color: ['#303743', '#e5484d', '#22916d'][i],
+    pad: { x: x + (i - 1) * P, y: y + 5 }, hole: p[key], tip: holePos(p[key])!,
+  }));
+  return { x, y, leads };
 }

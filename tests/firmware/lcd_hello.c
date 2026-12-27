@@ -82,5 +82,14 @@ int main(void) {
   puts_lcd("0123456789ABCDEF");
   PORTC = polls;
   PORTA = 0xA5;
+#ifdef UPDATE_GLYPH
+  /* Rewrite just the top row of the arrow. Leave DDRAM and the cursor unchanged. */
+  for (uint8_t row = 0x1F; ; row ^= 0x1B) {
+    _delay_ms(120);
+    cmd(0x40);
+    put(row);
+  }
+#else
   for (;;) {}
+#endif
 }
