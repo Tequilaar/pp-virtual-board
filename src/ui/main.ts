@@ -881,7 +881,6 @@ $('bounce').addEventListener('change', (e) => (sim.bounce = (e.target as HTMLInp
 $('lang').addEventListener('change', (e) => {
   setLang((e.target as HTMLSelectElement).value as 'de' | 'en' | 'zh');
   applyTexts();
-  renderStatus(realtime);
 });
 
 // ------------------------------------------------------------------ welcome dialog
@@ -894,6 +893,9 @@ function applyTexts() {
   render3dButton();
   draft.render();
   renderHint();
+  // Fill the panel before the first click. Waiting for the 200 ms refresh
+  // moves the draft controls between pointer down and pointer up.
+  renderStatus(realtime);
 }
 
 // ------------------------------------------------------------------ zoom

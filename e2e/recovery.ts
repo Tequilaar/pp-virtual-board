@@ -83,6 +83,24 @@ async function releaseRead(page: Page) {
 }
 
 export function recoveryTests() {
+  test('the first status refresh keeps the previous draft button under the pointer', async ({ page }) => {
+    const prior = exportWiring(buttonCircuit(false), firmware('button_follow.elf'));
+    await seed(page, exportWiring(basicSetup(), firmware('led_pd0.elf'), { previousProgramDraft: JSON.parse(prior) }));
+    const start = new Date('2026-01-01T10:00:00Z');
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(new Date(start.getTime() + 5000));
+    await page.reload();
+    const button = page.locator('#draft-previous');
+    await expect(button).toBeInViewport();
+    const box = (await button.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.clock.runFor(250);
+    expect(await button.boundingBox()).toEqual(box);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.mouse.up()]);
+    expect(importWiring(readFileSync(await download.path(), 'utf8'))).toEqual(importWiring(prior));
+  });
+
   for (const empty of [true, false]) {
     test('a shortened ELF cannot replace the only program on reload, parts=' + !empty, async ({ page }) => {
       const original = exportWiring(empty ? [] : buttonCircuit(false), firmware('button_follow.elf'));
